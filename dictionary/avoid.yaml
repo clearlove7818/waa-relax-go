@@ -1,5 +1,5 @@
 # 不推荐写法
-# 按场景与真实含义使用，不作全局替换。例子是构造演示，不补入用户材料。格式见 README.md。
+# 按场景与语境使用，不作全局替换；例子仅作演示。格式见 README.md。
 
 - avoid: 应 / 应当 / 务必 / 一定要
   type: 强度词
@@ -139,8 +139,8 @@
   why: 说不清指哪些人
   use: 写具体对象
   examples:
-    - before: 大家分的是同一块蛋糕。
-      after: 各品牌分的是同一块蛋糕。
+    - before: 大家争的是同一批客户。
+      after: 各品牌争的是同一批客户。
   profiles: [for-web-dev, for-document]
 
 - avoid: 非常 / 极其 / 十分

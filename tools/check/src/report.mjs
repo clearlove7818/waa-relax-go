@@ -23,10 +23,10 @@ export function formatReport(report, { format = 'text', showWarnings = true } = 
   const markdown = format === 'markdown';
   const escape = markdown ? md : clean;
   const out = [markdown ? '# waa-relax-go 中文审阅' : 'waa-relax-go 中文审阅', ''];
-  out.push(`风格：${report.style ?? 'relax-go'}；引号约定：${report.quotes ?? 'curly'}。词表匹配为上下文建议，不自动改写。`);
+  out.push(`风格：${report.style ?? 'relax-go'}；引号约定：${report.quotes ?? 'curly'}。词表匹配为上下文建议，不自动改写；项目术语、技术含义、固定引用与已有事实优先。`);
   out.push(`检查了 ${report.files.length} 个文件：${report.errors} 处需修改，${report.warnings} 处待确认。`);
   if (report.files.some((file) => file.extraction?.kind === 'code-strings')) {
-    out.push('代码检查范围：字符串／JSX 提取候选，未执行渲染或验证真实可见表面。');
+    out.push('代码检查范围：字符串与 JSX 提取候选，未执行渲染或验证真实可见表面。');
   }
   if (report.files.some((file) => file.extraction?.kind === 'protected-json')) {
     out.push('JSON 内容保持原样，键和值未做中文筛查。');
@@ -53,7 +53,7 @@ export function formatReport(report, { format = 'text', showWarnings = true } = 
     if (!file.issues.length) continue;
     const path = file.path === 'stdin.md' ? '输入的文字' : file.path;
     out.push('', `${markdown ? '## ' : ''}${markdown ? inlineCode(path) : escape(path)} · ${PROFILES[file.profile] ?? file.profile}`);
-    if (file.extraction?.kind === 'code-strings') out.push('检查范围：代码字符串／JSX 提取候选，未执行渲染或验证真实可见表面。');
+    if (file.extraction?.kind === 'code-strings') out.push('检查范围：代码字符串与 JSX 提取候选，未执行渲染或验证真实可见表面。');
     const groups = new Map();
     for (const issue of file.issues) {
       if (!groups.has(issue.line)) groups.set(issue.line, []);

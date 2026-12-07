@@ -139,3 +139,36 @@ test('long malformed HTML remains bounded and does not suppress prose candidates
     assert.equal(issuesFor(r, 'G17').length, 1);
   }
 });
+
+test('ASCII quotes pair left to right and ignore inch marks in G17 checks', (t) => {
+  const w = workspace(t);
+  const englishBetween = report(w.run(['--json'], '支持 "AI" 和 "API" 接口。'));
+  assert.equal(englishBetween.files[0].extraction.segments, 1);
+  assert.equal(issuesFor(englishBetween, 'G17').length, 0);
+
+  const mixed = report(w.run(['--json'], '同时写 "AI" 和 "你好"。'));
+  assert.deepEqual(issuesFor(mixed, 'G17').map((i) => i.match), ['"你好"']);
+
+  const inch = report(w.run(['--json'], '屏幕 12" 支持 "保存" 功能。'));
+  assert.deepEqual(issuesFor(inch, 'G17').map((i) => i.match), ['"保存"']);
+
+  const twoInches = report(w.run(['--json'], '对比 12" 和 15" 两种屏幕。'));
+  assert.equal(issuesFor(twoInches, 'G17').length, 0);
+
+  const adjacentNumber = report(w.run(['--json'], '4-14"下一步"已确认。'));
+  assert.deepEqual(issuesFor(adjacentNumber, 'G17').map((i) => i.match), ['"下一步"']);
+
+  const nestedInch = report(w.run(['--json'], '客户说 "买 12" 屏幕多少钱"。'));
+  assert.deepEqual(issuesFor(nestedInch, 'G17').map((i) => i.match), ['"买 12" 屏幕多少钱"']);
+});
+
+test('不要 in instruction profile ignores 不要求 and 不要紧 while flagging modal 不要', (t) => {
+  const w = workspace(t);
+  const safe = report(w.run(['--json', '--profile', 'for-instruction-writing'], '普通对话不要求运行工具。格式轻微差异不要紧。'));
+  assert.equal(safe.files[0].extraction.segments, 1);
+  assert.equal(issuesFor(safe, 'I1').length, 0);
+
+  const modal = report(w.run(['--json', '--profile', 'for-instruction-writing'], '不要直接修改生产配置。'));
+  assert.equal(modal.files[0].extraction.segments, 1);
+  assert.deepEqual(issuesFor(modal, 'I1').map((i) => [i.match, i.level]), [['不要', 'warning']]);
+});

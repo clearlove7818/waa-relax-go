@@ -81,3 +81,58 @@ test('review ids must be strings, not arrays coercible to a valid hash', (t) => 
   assert.equal(r.status, 2);
   assert.match(r.stderr, /有效的 id/);
 });
+
+test('for-web-dev flags operation tips, position words and internal voice, and honors keep binding', (t) => {
+  const w = workspace(t);
+  const cases = [
+    ['点击任意一行可以查看明细。', '操作提示'],
+    ['列表支持拖动排序。', '操作提示'],
+    ['左右滑动查看更多。', '操作提示'],
+    ['悬停查看说明。', '操作提示'],
+    ['下面是团队成员列表。', '指位置'],
+    ['右上角切换语言。', '指位置'],
+    ['在这里可以管理权限。', '指位置'],
+    ['当前页面仅用于展示功能布局。', '写给内部'],
+    ['本模块仅供演示。', '写给内部'],
+    ['设计意图见说明。', '写给内部'],
+  ];
+  for (const [text, label] of cases) {
+    const r = report(w.run(['--json', '--profile', 'for-web-dev', '--anti-echo'], text), 1);
+    assert.ok(r.antiEcho.pending.length >= 1, `${label}: ${text}`);
+    const g20 = issuesFor(r, 'G20');
+    assert.ok(g20.length >= 1, `${label}: ${text}`);
+    assert.match(g20[0].suggestion, /W9/, `${label}: ${g20[0].suggestion}`);
+  }
+
+  // Keep binding works on the new UI echo candidates.
+  const uiFile = w.write('page.md', '点击任意一行可以查看明细。\n');
+  const pending = report(w.run(['--json', '--profile', 'for-web-dev', '--anti-echo', uiFile]), 1).antiEcho.pending;
+  assert.equal(pending.length, 1);
+  const review = w.write('ui-review.json', JSON.stringify({
+    version: 1,
+    decisions: [{ id: pending[0].id, decision: 'keep', reason: '无障碍与键盘用户需要明确整行可展开。' }],
+  }));
+  const kept = report(w.run(['--json', '--profile', 'for-web-dev', '--anti-echo', '--review-decisions', review, uiFile]));
+  assert.equal(kept.antiEcho.pending.length, 0);
+  assert.equal(kept.antiEcho.accepted.length, 1);
+});
+
+test('for-web-dev UI echo negative guards stay clean and do not leak into for-document', (t) => {
+  const w = workspace(t);
+  const safeUi = [
+    '点击率上升 5%。',
+    '图标左边界已对齐。',
+    '悬停提示说明统计口径。',
+    '完成第一次诊断后，报告会出现在这里。',
+    '该数值在这里是 0 次。',
+    '列表不支持拖动排序。',
+  ];
+  for (const text of safeUi) {
+    const r = report(w.run(['--json', '--profile', 'for-web-dev', '--anti-echo'], text));
+    assert.equal(r.files[0].extraction.segments, 1, text);
+    assert.equal(issuesFor(r, 'G20').length, 0, text);
+  }
+  const doc = report(w.run(['--json', '--profile', 'for-document', '--anti-echo'], '点击任意一行可以查看明细。下面是说明。'));
+  assert.equal(doc.files[0].extraction.segments, 1);
+  assert.equal(issuesFor(doc, 'G20').length, 0);
+});

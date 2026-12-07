@@ -71,3 +71,79 @@ test('recommended meanings and examples keep recovery, data and timing condition
     撤销: '把已经完成的操作恢复到操作前', 关闭: '让窗口或面板不再显示，不代表取消后台操作',
   });
 });
+
+function parseSimpleYamlList(text, file) {
+  const items = [];
+  let current = null;
+  let block = null;
+  const parseInlineArray = (raw) => {
+    const inner = raw.slice(1, -1).trim();
+    return inner ? inner.split(',').map((part) => part.trim()) : [];
+  };
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    let m;
+    if ((m = line.match(/^- ([a-z_]+): (.+)$/))) {
+      current = { [m[1]]: m[2].trim() };
+      items.push(current);
+      block = null;
+    } else if (current && (m = line.match(/^  ([a-z_]+):$/))) {
+      block = m[1];
+      current[block] = block === 'examples' ? [] : {};
+    } else if (current && (m = line.match(/^  ([a-z_]+): (.+)$/))) {
+      const value = m[2].trim();
+      current[m[1]] = value.startsWith('[') && value.endsWith(']') ? parseInlineArray(value) : value;
+      block = null;
+    } else if (current && block === 'examples' && (m = line.match(/^    - before: (.+)$/))) {
+      current.examples.push({ before: m[1].trim() });
+    } else if (current && block === 'examples' && current.examples.length && (m = line.match(/^      after: (.+)$/))) {
+      current.examples.at(-1).after = m[1].trim();
+    } else if (current && block === 'not_same_as' && (m = line.match(/^    ([^:\s]+): (.+)$/))) {
+      current.not_same_as[m[1]] = m[2].trim();
+    } else {
+      throw new Error(`${file}:${i + 1} 无法解析 YAML 行：${line}`);
+    }
+  }
+  return items;
+}
+
+test('YAML dictionaries and derived JSON stay in full-field, exact-order parity for avoid, recommended and register', () => {
+  const expectedCounts = { avoid: 51, recommended: 29, register: 10 };
+  for (const [name, count] of Object.entries(expectedCounts)) {
+    const yamlText = readFileSync(new URL(`../../dictionary/${name}.yaml`, import.meta.url), 'utf8');
+    const parsed = parseSimpleYamlList(yamlText, `dictionary/${name}.yaml`);
+    const json = data(name);
+    assert.equal(parsed.length, count, `${name}.yaml count`);
+    assert.equal(json.length, count, `${name}.json count`);
+    assert.deepStrictEqual(json, parsed, `${name}.json must match ${name}.yaml field-for-field`);
+    for (let i = 0; i < parsed.length; i += 1) {
+      assert.deepStrictEqual(Object.keys(json[i]), Object.keys(parsed[i]), `${name}[${i}] key order`);
+    }
+  }
+  const registerEntries = data('register');
+  const seen = new Set();
+  for (const entry of registerEntries) {
+    for (const field of ['word', 'type', 'why', 'use']) {
+      assert.ok(typeof entry[field] === 'string' && entry[field].trim(), `${entry.word} 缺少 ${field}`);
+    }
+    assert.ok(['口语', '俚语', '比喻'].includes(entry.type), `${entry.word} 类别无效：${entry.type}`);
+    assert.ok(Array.isArray(entry.examples) && entry.examples.length > 0, `${entry.word} 缺少例句`);
+    for (const ex of entry.examples) {
+      assert.ok(ex.before && ex.after, `${entry.word} 例句不完整`);
+    }
+    for (const longer of entry.except ?? []) {
+      assert.ok(longer.includes(entry.word), `${entry.word} 的例外“${longer}”不含该词`);
+    }
+    assert.ok(!seen.has(entry.word), `语体词表重复词条：${entry.word}`);
+    seen.add(entry.word);
+  }
+});
+
+test('avoid.yaml 大家 example avoids metaphor and uses the updated customer wording', () => {
+  const entry = data('avoid').find((item) => item.avoid === '大家');
+  assert.deepEqual(entry.examples, [
+    { before: '大家争的是同一批客户。', after: '各品牌争的是同一批客户。' },
+  ]);
+});
