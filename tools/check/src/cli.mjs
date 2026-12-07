@@ -1,4 +1,4 @@
-// The check command: checks Chinese text in files, directories or stdin against STC.
+// The check command: checks Chinese text in files, directories or stdin against waa-relax-go.
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve, parse, isAbsolute, sep } from 'node:path';
@@ -23,7 +23,7 @@ export const checkHelp = (usage) => `用法：${usage} [选项] <文件或目录
   --style <风格>     relax-go（默认弯引号）| tech-doc（直角引号与技术语境提示）
   --quotes <约定>    auto（按风格）| curly | corner | preserve（保留两类引号）
   --format <格式>    text（默认）或 markdown；Markdown 可保存为审查报告
-  --json             输出 JSON，供程序或 agent 读取
+  --json             输出 JSON，供程序或 Agent 读取
   --max-errors <n>   错误超过 n 个时返回退出码 1，默认 0
   --no-warnings      只显示错误
   --anti-echo        有未复核的 G20 疑点时返回 1
@@ -32,7 +32,7 @@ export const checkHelp = (usage) => `用法：${usage} [选项] <文件或目录
   --help             显示本说明
 
 跳过检查：在要跳过的那一行上方写一行含 stc-disable-next-line 的注释。
-Markdown 里含“✗”的行（STC 文档里的反例）不检查。
+Markdown 里含“✗”的行（规则文档里的反例）不检查。
 只读，无安装或改写功能。词表匹配与句长仅供语境复核；代码提取不代表渲染覆盖。`;
 
 function parseArgs(argv) {

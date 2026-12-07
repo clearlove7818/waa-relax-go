@@ -3,17 +3,19 @@
 | 来源 | 作者 | 使用内容与许可 |
 | --- | --- | --- |
 | [STC-Simplified-Technical-Chinese](https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese) | Daimonia（杭州代梦智能科技有限公司） | 中文规则与词表采用 [CC BY 4.0](LICENSE)；源技能与检查代码采用 [MIT](licenses/STC-MIT.txt) |
-| [i-have-adhd](https://github.com/ayghri/i-have-adhd) | Ayoub Ghriss | 交互规则改编，采用 [MIT](licenses/i-have-adhd-MIT.txt) |
-| [tech-doc-style-chinese](https://github.com/Fenng/tech-doc-style-chinese) | Fenng | 协作说明参考，采用 [MIT](licenses/tech-doc-MIT.txt)；技能保持独立 |
+| [i-have-adhd](https://github.com/ayghri/i-have-adhd) | Ayoub Ghriss | 低负担交互规则改编，采用 [MIT](licenses/i-have-adhd-MIT.txt) |
+| [tech-doc-style-chinese](https://github.com/Fenng/Tech-Doc-Style-Chinese) | Fenng | 协作说明参考，采用 [MIT](licenses/tech-doc-MIT.txt)；技能保持独立 |
 
-改编说明：保留完整中文规则与词表，调整语境裁决、引号、篇幅建议和任务回执；交互按任务类型组织，明确持续范围、时间依据与完整性要求；检查器增加风格选择、引用保护和只读输入检查。
+## 改编说明
 
-整合后的规则、词表与中文说明采用 [CC BY 4.0](LICENSE)，词表派生 JSON 沿用该许可。原创入口与适配代码采用 [MIT](LICENSE-CODE)。第三方版权、授权与免责声明保留在上述完整许可文本中。
+本包基于 STC 规则与词表二次开发并重构。完整保留中文表达规则与词表体系，融入语体规则（G23）、语体词表（`register.yaml`）与界面说明句三档分流（W9）。同时调整了语境裁决、引号约定、篇幅建议与任务回执。交互规则按任务类型重组，明确持续范围、耗时依据与完整交付边界。检查器保持只读定位，新增双风格引号切换、JSON 保护、ASCII 引号配对修复、语体扫描与界面回声候选。
+
+整合后的规则、词表、中文说明与派生 JSON 均采用 [CC BY 4.0](LICENSE)；原创入口与适配代码采用 [MIT](LICENSE-CODE)。第三方完整版权、授权与免责声明保留在上方链接的许可文件中。
 
 ## 维护参考
 
-- STC 同步基线、i-have-adhd 吸收来源与能力落点统一见[当前来源记录](UPGRADE.md#当前来源记录)。
-- 验证方法参考 STC 的[评测报告与证据说明](https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese/tree/04cdd24e192121fc75f7da84b9be7a441ede36f6/benchmarks)，实际方法见[验证候选版本](UPGRADE.md#4-验证候选版本)。本包采用维护方法，不包含该评测数据包及其重算脚本。
-- [LINUX DO 提示词讨论](https://linux.do/t/topic/3129955)作为表达行为设计参考。相关方法经提炼融入本包规则，不整段转载提示词；未将原帖视为具有独立授权声明的软件或规则包。
+- STC 同步基线、i-have-adhd 吸收来源与 `tech-doc-style-chinese` 兼容核验版本，统一见 [当前来源记录](UPGRADE.md#当前来源记录)。
+- 验证方法参考 STC 的 [评测报告与证据说明](https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese/tree/014c9350cc1b7d824f2d359f737f6147dc7075aa/benchmarks)（该评测数据仅覆盖 STC v0.4.1 之前版本），本包实际验证方法见 [验证候选版本](UPGRADE.md#4-验证候选版本)，不包含上游评测数据包与重算脚本。
+- [LINUX DO 提示词讨论](https://linux.do/t/topic/3129955)作为表达行为设计参考，其方法经提炼融入规则，不整段转载原文，也不视为带独立许可声明的规则包。
 
-上述来源用于维护时比较；使用本包不需要启用 STC 或 i-have-adhd。独立的 Tech-Doc-Style-Chinese 按任务与本包互补使用。
+上述来源只用于维护期比较。日常使用 `waa-relax-go` 无需启用 STC 或 i-have-adhd；独立的 `tech-doc-style-chinese` 按任务与本包互补协作。

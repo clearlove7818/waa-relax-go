@@ -27,7 +27,7 @@ function markdownQuotationLines(text) {
   return chars.join('').split(/\r?\n/);
 }
 
-/** Markdown and plain text: skip code, URLs, comments, and STC's own bad examples (lines with ✗). */
+/** Markdown and plain text: skip code, URLs, comments, and rule-doc bad examples (lines with ✗). */
 export function segmentsFromMarkdown(text) {
   const segments = [];
   const quotationLines = markdownQuotationLines(text);
@@ -171,6 +171,54 @@ export function segmentsFromCode(text) {
     i += 1;
   }
   return segments;
+}
+
+const afterDigit = (line, i) => /[0-9]/.test(line[i - 1] ?? '');
+// 12"，or 12" at line end: a digit before the quote and no letter or digit after it.
+const inchLike = (line, i) => afterDigit(line, i) && !/[\p{L}\p{N}]/u.test(line[i + 1] ?? '');
+
+// Pairs ASCII double quotes left to right, omitting `skip`. An inch-like mark never opens a pair but may close one ("版本 2").
+function pairLine(line, marks, skip) {
+  const pairs = [];
+  let open = -1;
+  for (const i of marks) {
+    if (i === skip) continue;
+    if (open >= 0) {
+      pairs.push([open, i]);
+      open = -1;
+    } else if (!inchLike(line, i)) open = i;
+  }
+  return pairs;
+}
+
+/**
+ * Pair ASCII double quotes left to right on each line so two English quotations
+ * do not mis-pair across Chinese text between them. On odd-count lines, try each
+ * post-digit quote as an inch mark and pick the pairing with the fewest leftovers.
+ */
+export function asciiQuotePairs(source) {
+  const result = [];
+  let start = 0;
+  for (const line of source.split('\n')) {
+    const marks = [...line.matchAll(/"/g)].map((m) => m.index);
+    const score = (pairs, skip) => (marks.length - (skip >= 0 ? 1 : 0) - 2 * pairs.length) * 2
+      + (pairs.some(([a, b]) => a < skip && skip < b) ? 1 : 0);
+    let best = pairLine(line, marks, -1);
+    if (marks.length % 2) {
+      let bestScore = score(best, -1);
+      for (const skip of marks.filter((i) => afterDigit(line, i))) {
+        const pairs = pairLine(line, marks, skip);
+        if (score(pairs, skip) < bestScore) [best, bestScore] = [pairs, score(pairs, skip)];
+      }
+    }
+    for (const [a, b] of best) result.push({ index: start + a, text: line.slice(a, b + 1) });
+    start += line.length + 1;
+  }
+  return result;
+}
+
+export function isJsonFile(path) {
+  return /\.json$/i.test(path);
 }
 
 export function isCodeFile(path) {
