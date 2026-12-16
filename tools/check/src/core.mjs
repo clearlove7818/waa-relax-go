@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { issueAdvice } from './advice.mjs';
 import { asciiQuotePairs, segmentsFromCode, segmentsFromMarkdown, isCodeFile, isJsonFile } from './extract.mjs';
-import { antiEchoCandidates } from './anti-echo.mjs';
+import { antiEchoCandidates, isRecordFile, isRecordHeading } from './anti-echo.mjs';
 import { compileRegister, registerHits, registerScope } from './register.mjs';
 import { parseSimpleYamlList } from './yaml.mjs';
 
@@ -38,6 +38,15 @@ const WRONG_QUOTES_CORNER = /[“”‘’]/g;
 const SENTENCE_SPLIT_RE = /[。！？；|\n]/;
 const USES_NIN_RE = /您/;
 const USES_NI_RE = /(?<!迷)你(?!们)/;
+const TOPIC_HEADING_VERB_RE = /^(?:优化|提升|改善)$/;
+const TOPIC_HEADING_TAIL_RE = /^(?:评估|计划|方案|指南|手册)(?:[ \t]+#+)?[ \t]*$/;
+const TOPIC_HEADING_CLAIM_RE = /(?:已|正在|显著|大幅|明显|全面|彻底|有效|成功|自动|持续|不断|进一步|如何|怎样|怎么)/;
+const ELLIPSIS_RE = /(?<=[\u4e00-\u9fff])[ \t]?(\.{3})(?![.\w])/g;
+const ELLIPSIS_ADVICE = {
+  title: '中文省略号宜用“……”',
+  reason: 'GB/T 15834 规范中文省略号为六点“……”，而非三个半角句点“...”。',
+  suggestion: '可编辑中文正文改为“……”；代码、命令参数、固定原话或英文缩写保持原样。',
+};
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const blank = (s) => ' '.repeat(s.length);
@@ -196,8 +205,17 @@ function sentenceLength(sentence) {
   return count;
 }
 
+function isTopicHeading(segment, profile, rule, match, index) {
+  return profile === 'for-document'
+    && Boolean(segment.markdownHeading)
+    && rule === 'G5'
+    && TOPIC_HEADING_VERB_RE.test(match)
+    && TOPIC_HEADING_TAIL_RE.test(segment.text.slice(index + match.length))
+    && !TOPIC_HEADING_CLAIM_RE.test(segment.text.slice(0, index));
+}
+
 /** Returns a sorted list of issues: { line, col, rule, level, message, match }. */
-export function lintSegments(segments, profile, dictionary, { style = 'relax-go', quotes = 'auto', register = registerScope(profile) } = {}) {
+export function lintSegments(segments, profile, dictionary, { style = 'relax-go', quotes = 'auto', register = registerScope(profile), record = false } = {}) {
   const issues = [];
   const { literalRe, literalMap, specials } = compileAvoidForProfile(dictionary.avoid, profile);
   const registerWords = getCompiledRegister(dictionary.register, register);
@@ -205,7 +223,7 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
   const wrongQuotes = chosenQuotes === 'curly' ? WRONG_QUOTES_CURLY : WRONG_QUOTES_CORNER;
   const quoteSuggestion = chosenQuotes === 'corner' ? '可编辑中文按当前约定使用「」和嵌套『』。' : '可编辑中文按当前约定使用“”和嵌套‘’。';
 
-  const add = (segment, index, rule, level, message, match, entry, advice) => {
+  const add = (segment, index, rule, level, message, match, entry, advice, kind) => {
     const lexicon = entry
       ? (entry.avoid !== undefined ? { avoid: entry.avoid, type: entry.type } : { word: entry.word, type: entry.type })
       : undefined;
@@ -216,6 +234,7 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
       ...locate(segment, index), rule, level, message, match,
       ...resolvedAdvice,
       ...(lexicon ? { lexicon } : {}),
+      ...(kind ? { kind } : {}),
     });
   };
   const scan = (segment, regex, fn, text = segment.text) => {
@@ -235,6 +254,7 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
     if (literalRe) {
       scan(segment, literalRe, (m) => {
         const { entry, rule } = literalMap.get(m[0]);
+        if (isTopicHeading(segment, profile, rule, m[0], m.index)) return;
         add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`,
           m[0], entry, contextAdvice(rule, entry, style));
       });
@@ -277,9 +297,10 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
       scan(segment, C3_RE, (m) => add(segment, m.index, 'C3', 'error', '对话里不得使用感叹号', m[0]));
     }
 
-    for (const candidate of antiEchoCandidates(segment.text, profile)) {
+    const inRecord = record || Boolean(original.headings?.some(isRecordHeading));
+    for (const candidate of antiEchoCandidates(segment.text, profile, { record: inRecord })) {
       add(segment, candidate.index, 'G20', 'warning', candidate.message, candidate.match,
-        undefined, candidate.suggestion ? { suggestion: candidate.suggestion } : undefined);
+        undefined, candidate.suggestion ? { suggestion: candidate.suggestion } : undefined, candidate.kind);
     }
 
     if (chosenQuotes !== 'preserve') {
@@ -296,6 +317,11 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
             { title: '中文直引号待确认', reason: '可能是固定文本或机器字面量，不自动替换。', suggestion: chosenQuotes === 'preserve' ? '保持既有引文约定；先确认是否可编辑。' : quoteSuggestion });
         }
       }
+    }
+    if (segment.text.includes('...')) {
+      scan(segment, ELLIPSIS_RE, (m) => {
+        add(original, m.index + m[0].length - 3, 'G17', 'warning', '中文正文中的省略号宜使用“……”而非“...”', '...', undefined, ELLIPSIS_ADVICE);
+      });
     }
     scan(original, G19_RE, (m) =>
       add(segment, m.index, 'G19', 'warning', '中文与英文、数字之间宜空一格', m[0]),
@@ -329,7 +355,7 @@ export function lintText(text, { path = 'stdin.md', profile, dictionary = loadDi
   if (!QUOTES.includes(quotes)) throw new Error(`未知引号约定：${quotes}`);
   const lines = text.split(/\r?\n/);
   const segments = segmentsFor(path, text);
-  const issues = lintSegments(segments, chosen, dictionary, { style, quotes, register: registerScope(chosen, path) }).map((issue) => ({
+  const issues = lintSegments(segments, chosen, dictionary, { style, quotes, register: registerScope(chosen, path), record: isRecordFile(path) }).map((issue) => ({
     ...issue, context: lines[issue.line - 1] ?? '',
   }));
   return {

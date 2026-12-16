@@ -41,18 +41,48 @@ const PRODUCTION_TRADEOFF = /(?:本页|本页面|页面|界面|正文|文案|配
 const CHAT_RULE_REPORT = /(?:按|采用)\s*for[ -](?:web[ -]dev|chat|document|instruction[ -]writing)\s*(?:写|处理|审阅)/gi;
 
 export const UI_ECHO_ADVICE = '按 W9 三档判断：每次都要看的留在界面上，解释对象或口径的收进提示，复述控件、位置或内部制作意图的话删掉；无障碍与安全前提按需保留。';
+export const HISTORY_ADVICE = '按 G20 由上下文判断：若属现行规范或指令且读者照做时用不上，移至变更记录或提交说明；若本文件属复盘、ADR、变更记录或确需交代迁移背景，直接保留。';
+
+// Narrow 15% deterministic tripwires for provenance/history leaked into active docs or instructions (85% stays in rules).
+const HISTORY_POINTER_RE = /(?:详?见|参考|移至|另见|见下|参见)/;
+const HISTORY_GENERAL_HINT = /(?:改动沿革|版本沿革|历史背景|拍板|敲定|定下|原方案|改为|改成|改由|换为|换成)/;
+const HISTORY_INST_HINT = /(?:起因|事故经过)/;
+const HISTORY_GENERAL_PATTERNS = [
+  [/(?:^|[\s（(>*，,。；;])(?:改动沿革|版本沿革|历史背景)(?:\*\*|__)?(?:[：:]|是)[^\n]{0,28}/g, (text) => !HISTORY_POINTER_RE.test(text)],
+  [/(?:评审会|复盘会|讨论会|例会|团队讨论|上次讨论|架构评审|安全评审|产品讨论|20\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}\s*[日号]?)?)[^。！？；;\n|]{0,16}?(?:拍板|敲定|定下)/g, null],
+  [/原方案[^。！？；;\n|]{0,32}?(?:后来|现已?|现在|已)?(?:改成|改为|改由|换成|换为)/g, null],
+  [/(?:先前|此前|早先|最初|旧版|上一版|原先|以前(?!置))[^。！？；;\n|]{0,28}?(?:后来|现已|现在|现)(?:改成|改为|改由|换成|换为)/g, null],
+];
+const HISTORY_INST_PATTERN = /(?:^|[\s（(>*，,。；;])(?:起因|事故经过)(?:\*\*|__)?(?:[：:]|是)[^\n]{0,28}/g;
+const HISTORY_MESSAGE = '疑似在正文交代拍板或旧方案沿革（极窄下限提示）';
+
+const RECORD_NAME_RE = new RegExp([
+  '(?:^|[-_. ])(?:decisions|decision[-_ ](?:log|records?)|change[-_ ]?logs?|backlogs?|work[-_ ]?logs?|postmortems?|upgrade|migrations?|adr)(?=[-_. ]|$)',
+  '(?:^|[-_. ])(?:history|release[-_ ]?notes|minutes|retro|retrospective|journal|log)(?:[-_. ](?:v?\\d[\\d.]*|zh|en|cn))*\\.\\w+$',
+  '(?:决策记录|决定记录|拍板记录|变更记录|变更日志|更新日志|修订记录|升级记录|迁移记录|迭代记录|版本记录|纪要|复盘|工作记录|日志)(?=[-_. （(]|$)',
+].join('|'), 'i');
+const RECORD_HEADING_RE = /(?:变更|更新|修订|改动|版本|决策|拍板|升级|迁移)(?:记录|日志|历史|沿革|说明)|changelog|release notes|revision history|migration/i;
+
+export function isRecordFile(filePath) {
+  const parts = String(filePath).split(/[\\/]/).filter((p) => p && p !== '.');
+  const name = parts.pop() ?? '';
+  if (/^(?:AGENTS|CLAUDE|SKILL|README)\b/i.test(name)) return false;
+  return RECORD_NAME_RE.test(name) || parts.includes('daily_log') || /^(?:logs?|adrs?)$/i.test(parts.at(-1) ?? '');
+}
+
+export const isRecordHeading = (text) => RECORD_HEADING_RE.test(text);
 
 // These patterns identify review candidates. Necessity depends on the reader and task.
-export function antiEchoCandidates(text, profile) {
+export function antiEchoCandidates(text, profile, { record = false } = {}) {
   const found = [];
-  const scan = (pattern, message, suggestion) => {
+  const scan = (pattern, message, suggestion, kind) => {
     pattern.lastIndex = 0;
     let m;
     while ((m = pattern.exec(text))) {
       const start = m.index;
       const end = start + m[0].length;
       if (found.some((f) => start < f.index + f.match.length && end > f.index)) continue;
-      found.push({ index: start, match: m[0], message, ...(suggestion ? { suggestion } : {}) });
+      found.push({ index: start, match: m[0], message, ...(suggestion ? { suggestion } : {}), ...(kind ? { kind } : {}) });
     }
   };
   scan(PAREN_EXCLUSION, '括号中的排除说明需要读者依据：删掉后会造成什么具体误解');
@@ -60,6 +90,17 @@ export function antiEchoCandidates(text, profile) {
   // Negation alone also reports missing configuration, failures and scope.
   // Require both a described surface and an excluded production action.
   scan(PRODUCTION_TRADEOFF, '制作取舍可能多余：结合整句判断读者是否需要这项使用边界');
+  if (!record && (profile === 'for-document' || profile === 'for-instruction-writing')) {
+    if (HISTORY_GENERAL_HINT.test(text)) {
+      for (const [pattern, guard] of HISTORY_GENERAL_PATTERNS) {
+        if (guard && !guard(text)) continue;
+        scan(pattern, HISTORY_MESSAGE, HISTORY_ADVICE, 'history');
+      }
+    }
+    if (profile === 'for-instruction-writing' && HISTORY_INST_HINT.test(text) && !HISTORY_POINTER_RE.test(text)) {
+      scan(HISTORY_INST_PATTERN, HISTORY_MESSAGE, HISTORY_ADVICE, 'history');
+    }
+  }
   if (profile === 'for-web-dev') {
     for (const [patterns, message] of UI_ECHO) {
       for (const pattern of patterns) scan(pattern, message, UI_ECHO_ADVICE);
@@ -104,7 +145,10 @@ export function reviewAntiEcho(files, document = { version: 1, decisions: [] }) 
     for (const issue of file.issues) {
       if (issue.rule !== 'G20') continue;
       const id = antiEchoFingerprint(file.path, issue, file.contentHash);
-      const finding = { id, path: file.path, line: issue.line, col: issue.col, match: issue.match, context: issue.context ?? issue.match };
+      const finding = {
+        id, path: file.path, line: issue.line, col: issue.col, match: issue.match, context: issue.context ?? issue.match,
+        ...(issue.kind ? { kind: issue.kind } : {}),
+      };
       if (decisions.has(id)) accepted.push({ ...finding, reason: decisions.get(id) });
       else pending.push(finding);
     }

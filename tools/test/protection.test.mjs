@@ -332,3 +332,95 @@ test('不应该/不应当 avoid double polarity hit (B15), 迷你 avoids W2 (B16
   assert.ok(performance.now() - t0 < 500);
   assert.deepEqual(issuesFor(res, 'G17').map((i) => i.match), ['"保存"']);
 });
+
+test('topicHeading exempts plan/evaluation document headings from G5 (R-02 T5)', (t) => {
+  const w = workspace(t);
+  const topics = [
+    '# 数据库性能优化评估\n',
+    '## 查询性能提升计划\n',
+    '### 网络连接改善方案 ###\n',
+    '## 接口可靠性提升指南\n',
+    '## 存储成本优化手册\n',
+  ];
+  for (const text of topics) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text));
+    assert.equal(r.files[0].extraction.segments, 1, text);
+    assert.deepEqual(
+      issuesFor(r, 'G5').filter((i) => /^(?:优化|提升|改善)$/.test(i.match)),
+      [],
+      text,
+    );
+  }
+});
+
+test('topicHeading stays scoped to non-claim document ATX headings and keeps JSON protected (R-02 T6)', (t) => {
+  const w = workspace(t);
+  const flaggedHeadings = [
+    '# 数据库性能已显著优化\n',
+    '# 已完成查询性能优化方案\n',
+    '# 优化评估流程\n',
+    '# 自动优化评估\n',
+    '# 如何优化评估\n',
+  ];
+  for (const text of flaggedHeadings) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text));
+    assert.ok(issuesFor(r, 'G5').some((i) => /^(?:优化|提升|改善)$/.test(i.match)), text);
+  }
+
+  // Body prose and for-web-dev headings are never exempted.
+  const prose = report(w.run(['--json', '--profile', 'for-document'], '数据库性能优化评估\n'));
+  assert.ok(issuesFor(prose, 'G5').some((i) => i.match === '优化'));
+  const web = report(w.run(['--json', '--profile', 'for-web-dev'], '# 数据库性能优化评估\n'));
+  assert.ok(issuesFor(web, 'G5').some((i) => i.match === '优化'));
+
+  // JSON stays protected-json (zero extraction).
+  w.write('copy.json', '{"title":"# 数据库性能优化评估"}\n');
+  const jsonRes = report(w.run(['--json', '--profile', 'for-document', 'copy.json']));
+  assert.equal(jsonRes.files[0].extraction.kind, 'protected-json');
+  assert.equal(jsonRes.files[0].extraction.segments, 0);
+  assert.equal(jsonRes.files[0].issues.length, 0);
+});
+
+test('G17 flags Han-adjacent ASCII ellipsis with exact column and ellipsis-specific advice (R-07 T7)', (t) => {
+  const w = workspace(t);
+  const cases = [
+    ['正在处理中...请稍候。\n', 6],
+    ['保存中 ... 请等待。\n', 5],
+    ['结果如下...\n', 5],
+  ];
+  for (const [text, expectedCol] of cases) {
+    for (const extraArgs of [[], ['--quotes', 'preserve'], ['--style', 'tech-doc']]) {
+      const r = report(w.run(['--json', ...extraArgs], text));
+      const g17 = issuesFor(r, 'G17').filter((i) => i.match === '...');
+      assert.equal(g17.length, 1, `${text} ${extraArgs.join(' ')}`);
+      assert.equal(g17[0].level, 'warning');
+      assert.equal(g17[0].col, expectedCol, text);
+      assert.match(g17[0].title, /省略号/);
+      assert.doesNotMatch(g17[0].title, /引号/);
+    }
+  }
+});
+
+test('G17 ellipsis guard avoids false positives on quotes, masked literals, CLI, tables and paths (R-07 T8)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    '不要在正文里写“处理中...”，请改用“……”。\n',
+    '保留原话「加载中...」不改写。\n',
+    '运行 `加载中...` 命令查看输出。\n',
+    '传入 ...props 到子组件。\n',
+    '执行 --profile for-document ... 检查。\n',
+    '| 名称 | ... | 说明 |\n',
+    '结果如下....\n',
+    'Loading... 请稍候。\n',
+    '查看 ../config.md 配置文件。\n',
+    // C6 masked-space penetration guards (inline code / brace var leave >=3 spaces after masking):
+    '运行 `cmd`...即可。\n',
+    '模板 {a}... 结束。\n',
+    '运行 `node check.mjs` ... 检查。\n',
+  ];
+  for (const text of safe) {
+    const r = report(w.run(['--json', '--quotes', 'preserve'], text));
+    const hits = issuesFor(r, 'G17').filter((i) => i.match === '...');
+    assert.deepEqual(hits, [], text);
+  }
+});

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { antiEchoFingerprint } from '../check/src/anti-echo.mjs';
+import { antiEchoFingerprint, isRecordFile } from '../check/src/anti-echo.mjs';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
 const source = '报价 100 元（不含税）。\n';
@@ -162,4 +162,145 @@ test('clock times do not trigger G20 while numbered/imperative 点 still trigger
     .update(JSON.stringify(['docs/a.md', 'abc', '', 1, 9, '报价 100 元（不含税）。', '（不含税）']))
     .digest('hex');
   assert.equal(fp, expectedFp);
+});
+
+test('HISTORY_CORE flags narrow provenance tripwires as non-blocking G20 warnings and scopes 起因/事故经过 to instructions (R-06 T1)', (t) => {
+  const w = workspace(t);
+  const generalCases = [
+    '版本沿革：最初使用轮询拉取。\n',
+    '历史背景：该规则最初为内部后台制定。\n',
+    '评审会上拍板改为周五发周报。\n',
+    '周报周五发（产品负责人 2026-03-02 拍板）。\n',
+    '原方案采用轮询，现改为长连接。\n',
+    '此前用 XML 配置，现已换为 YAML。\n',
+    '原先周一发，现在改成周五发。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of generalCases) {
+      const res = w.run(['--json', '--profile', profile], text);
+      assert.equal(res.status, 0, `${profile} default run must be non-blocking: ${text}`);
+      const r = report(res, 0);
+      const hist = issuesFor(r, 'G20').filter((i) => i.kind === 'history');
+      assert.ok(hist.length >= 1, `${profile}: ${text}`);
+      assert.equal(hist[0].level, 'warning');
+      assert.match(hist[0].suggestion, /上下文判断|复盘|ADR|变更记录/);
+    }
+  }
+
+  // 起因 / 事故经过 only fire in for-instruction-writing, never in for-document/for-chat/for-web-dev.
+  for (const text of ['起因：周一没人看周报。\n', '事故经过：发布漏同步环境变量。\n']) {
+    const inst = report(w.run(['--json', '--profile', 'for-instruction-writing'], text), 0);
+    assert.equal(issuesFor(inst, 'G20').filter((i) => i.kind === 'history').length, 1, text);
+    for (const profile of ['for-document', 'for-chat', 'for-web-dev']) {
+      const other = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.equal(issuesFor(other, 'G20').filter((i) => i.kind === 'history').length, 0, `${profile}: ${text}`);
+    }
+  }
+});
+
+test('HISTORY_CORE locks the 85/15 boundary against broad business, SOP, pointer and narrative false positives (R-06 T2)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    // Whole-line external pointer exemption (including >28 chars before pointer):
+    '改动沿革：为了兼容旧接口调整了重试策略与超时窗口，详见 CHANGELOG.md。\n',
+    '版本沿革：见提交记录。\n',
+    '起因：详见事件单 INC-204 复盘报告。\n',
+    // Bare dates, version notes and attribution citations:
+    '2026-03-02 起改为周五发。\n',
+    'v2.0 新增深色模式。\n',
+    '自 v2.0 起改为 Bearer Token 认证。\n',
+    '（林默 2026-02-14 实测数据）\n',
+    '（v2.0 起，按自然日聚合）\n',
+    '监管部门 2026-01-15 要求留存日志 180 天。\n',
+    // SOP approvals, runtime migrations, imperative instructions:
+    '发版前需经负责人确认，确认无误后继续发布。\n',
+    '升级脚本会将原先配置改为新格式。\n',
+    '如果旧版插件导致启动失败，请改为安装新版插件。\n',
+    '系统会自动将旧版回调地址换为 HTTPS。\n',
+    '以前置条件满足为前提执行下一步。\n',
+    // Natural narrative evolution intentionally left to the 85% rule layer (C6):
+    '之前用轮询太耗流量，后来改成了 WebSocket。\n',
+    '为了解决之前的并发冲突问题，这里改用了乐观锁。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      const hist = issuesFor(r, 'G20').filter((i) => i.kind === 'history');
+      assert.deepEqual(hist, [], `${profile}: ${text}`);
+    }
+  }
+});
+
+test('HISTORY_CORE exempts record files and Chinese/English record headings including skipped heading levels (R-06 T3)', (t) => {
+  const w = workspace(t);
+  for (const path of [
+    'CHANGELOG.md', 'UPGRADE.md', 'docs/adr/001.md', 'postmortem.md',
+    '02-升级记录.md', '复盘.md', 'docs/变更记录.md', 'logs/2026-03-02.md',
+  ]) {
+    assert.equal(isRecordFile(path), true, path);
+  }
+  for (const path of ['AGENTS.md', 'SKILL.md', 'README.md', 'guide.md', 'docs/复盘方法.md', 'docs/日志系统设计.md']) {
+    assert.equal(isRecordFile(path), false, path);
+  }
+
+  // Pure-English ## Changelog & ## Usage reset + skipped level # -> ### (C5):
+  const engDoc = [
+    '# 使用指南',
+    '',
+    '### Changelog',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+    '## Usage',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+  ].join('\n');
+  w.write('guide.md', engDoc);
+  const r1 = report(w.run(['--json', 'guide.md']), 0);
+  assert.deepEqual(issuesFor(r1, 'G20').filter((i) => i.kind === 'history').map((i) => i.line), [9]);
+
+  // Chinese ## 变更记录 closed by pure-English ## Usage, plus fake heading in HTML comment ignored:
+  const mixDoc = [
+    '# 规范',
+    '',
+    '## 变更记录',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+    '## Usage',
+    '',
+    '<!--',
+    '## Changelog',
+    '-->',
+    '原方案采用轮询，现改为长连接。',
+    '',
+  ].join('\n');
+  w.write('mix.md', mixDoc);
+  const r2 = report(w.run(['--json', 'mix.md']), 0);
+  assert.deepEqual(issuesFor(r2, 'G20').filter((i) => i.kind === 'history').map((i) => i.line), [12]);
+});
+
+test('HISTORY_CORE keeps 7-tuple fingerprint compatibility and deterministic date behavior (R-06 T4)', (t) => {
+  const w = workspace(t);
+  const doc = '周报周五发（产品负责人 2099-01-01 拍板）。\n';
+  w.write('policy.md', doc);
+  const first = report(w.run(['--json', '--anti-echo', 'policy.md']), 1);
+  assert.equal(first.antiEcho.pending.length, 1);
+  assert.equal(first.antiEcho.pending[0].kind, 'history');
+
+  // Verify 7-tuple fingerprint matches exact contract (kind does not alter hash).
+  const issue = issuesFor(first, 'G20')[0];
+  const fileHash = createHash('sha256').update(doc).digest('hex');
+  const expected = antiEchoFingerprint(first.files[0].path, issue, fileHash);
+  assert.equal(first.antiEcho.pending[0].id, expected);
+
+  w.write('review.json', JSON.stringify({
+    version: 1,
+    decisions: [{ id: expected, decision: 'keep', reason: '按用户要求临时保留拍板记录，待迁移至决策日志。' }],
+  }));
+  const kept = report(w.run(['--json', '--anti-echo', '--review-decisions', 'review.json', 'policy.md']), 0);
+  assert.equal(kept.antiEcho.pending.length, 0);
+  assert.equal(kept.antiEcho.accepted.length, 1);
+  assert.equal(kept.antiEcho.accepted[0].kind, 'history');
 });

@@ -26,6 +26,7 @@ const HTML_ENTITY_RE = /^&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);/;
 
 const LIST_ITEM_RE = /^ {0,3}(?:[-+*]|\d+[.)])\s+/;
 const INDENTED_LIST_RE = /^(?: {4,}|\t+)(?:[-+*]|\d+[.)])\s+/;
+const ATX_HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
 
 const protectLiterals = (text) => text
   .replace(INLINE_CODE_RE, mask)
@@ -73,6 +74,8 @@ export function segmentsFromMarkdown(text) {
   let skipNext = false;
   let frontmatter = false;
   let inList = false;
+  const headingStack = [];
+  let headingTexts = null;
   const rawLines = text.split(/\r?\n/);
   for (let i = 0; i < rawLines.length; i += 1) {
     const raw = rawLines[i];
@@ -139,9 +142,23 @@ export function segmentsFromMarkdown(text) {
       inList = LIST_ITEM_RE.test(lineSource);
     }
 
+    const headingMatch = ATX_HEADING_RE.exec(lineSource);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const headingText = (headingMatch[2] ?? '')
+        .replace(INLINE_COMMENT_RE, '')
+        .replace(/[ \t]+#+[ \t]*$/, '')
+        .trim();
+      while (headingStack.length && headingStack.at(-1).level >= level) headingStack.pop();
+      headingStack.push({ level, text: headingText });
+      headingTexts = headingStack.map((item) => item.text);
+    }
+
     const line = protectLiterals(lineSource);
     if (CJK.test(line)) {
       const segment = { line: i + 1, col: 1, text: line };
+      if (headingMatch) segment.markdownHeading = true;
+      if (headingTexts) segment.headings = headingTexts;
       const qLine = quotationLines?.[i];
       if (qLine !== undefined && qLine !== raw) {
         let quotationText = '';
