@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { antiEchoFingerprint } from '../check/src/anti-echo.mjs';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
 const source = '报价 100 元（不含税）。\n';
@@ -135,4 +137,29 @@ test('for-web-dev UI echo negative guards stay clean and do not leak into for-do
   const doc = report(w.run(['--json', '--profile', 'for-document', '--anti-echo'], '点击任意一行可以查看明细。下面是说明。'));
   assert.equal(doc.files[0].extraction.segments, 1);
   assert.equal(issuesFor(doc, 'G20').length, 0);
+});
+
+test('clock times do not trigger G20 while numbered/imperative 点 still triggers (B17), and --no-warnings header stays accurate (B20)', (t) => {
+  const w = workspace(t);
+  for (const safe of ['下午3点可以查看结果。', '下午 3 点可以查看结果。', '上午 9 点进入系统。']) {
+    const r = report(w.run(['--json', '--profile', 'for-web-dev', '--anti-echo'], safe), 0);
+    assert.equal(r.files[0].extraction.segments, 1, safe);
+    assert.equal(issuesFor(r, 'G20').length, 0, safe);
+  }
+  for (const hit of ['1. 点任一环节进去。', '请点这里。']) {
+    const r = report(w.run(['--json', '--profile', 'for-web-dev', '--anti-echo'], hit), 1);
+    assert.ok(issuesFor(r, 'G20').length >= 1, hit);
+  }
+
+  const textReport = w.run(['--no-warnings', '--anti-echo'], source);
+  assert.equal(textReport.status, 1);
+  assert.match(textReport.stdout, /本次只展示需修改项与待复核的 Anti-Echo 项。/);
+  assert.doesNotMatch(textReport.stdout, /本次只展示需修改项。/);
+
+  // Lock 7-tuple fingerprint format compatibility (including empty issue.field slot).
+  const fp = antiEchoFingerprint('docs\\a.md', { line: 1, col: 9, match: '（不含税）', context: '报价 100 元（不含税）。' }, 'abc');
+  const expectedFp = createHash('sha256')
+    .update(JSON.stringify(['docs/a.md', 'abc', '', 1, 9, '报价 100 元（不含税）。', '（不含税）']))
+    .digest('hex');
+  assert.equal(fp, expectedFp);
 });

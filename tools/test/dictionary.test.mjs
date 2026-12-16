@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { loadDictionary, lintText } from '../check/src/core.mjs';
+import { parseSimpleYamlList } from '../check/src/yaml.mjs';
 import { workspace, report } from './helpers.mjs';
 
-const data = (name) => JSON.parse(readFileSync(new URL(`../check/data/${name}.json`, import.meta.url), 'utf8'));
+const yamlData = (name) => parseSimpleYamlList(
+  readFileSync(new URL(`../../dictionary/${name}.yaml`, import.meta.url), 'utf8'),
+  `dictionary/${name}.yaml`,
+);
 
 test('我们 is a dictionary candidate only in documents, not UI, chat or instructions', (t) => {
   const w = workspace(t);
-  const entry = data('avoid').find((item) => item.avoid === '我们');
+  const entry = loadDictionary().avoid.find((item) => item.avoid === '我们');
   assert.deepEqual(entry.profiles, ['for-document']);
   for (const profile of ['for-document', 'for-web-dev', 'for-chat', 'for-instruction-writing']) {
     const r = report(w.run(['--json', '--profile', profile], '我们保存草稿。'));
@@ -23,7 +28,7 @@ test('我们 is a dictionary candidate only in documents, not UI, chat or instru
 
 test('avoid advice and examples preserve known facts and the original public-function scope', (t) => {
   const w = workspace(t);
-  const entries = data('avoid');
+  const entries = loadDictionary().avoid;
   const advice = [
     ['系统异常。', 'for-web-dev', '出错 / 异常（界面报错里）', '写清哪项操作失败；只补已有依据的原因、影响和恢复动作'],
     ['优化了页面性能。', 'for-document', '优化 / 提升 / 改善（不带对象和数字时）', '优先写已有依据的具体变化；只支持定性结论时保留定性，不编数字'],
@@ -45,7 +50,7 @@ test('avoid advice and examples preserve known facts and the original public-fun
 });
 
 test('recommended meanings and examples keep recovery, data and timing conditions explicit', () => {
-  const entries = data('recommended');
+  const entries = loadDictionary().recommended;
   const expected = [
     ['删除', '去掉目标对象；是否可恢复由产品实际行为决定', '删除这份报告。', ['for-web-dev', 'for-document']],
     ['取消', '停止一个还没有完成的操作；中间结果是否保留须另行确认', '取消这次上传。', ['for-web-dev']],
@@ -72,59 +77,51 @@ test('recommended meanings and examples keep recovery, data and timing condition
   });
 });
 
-function parseSimpleYamlList(text, file) {
-  const items = [];
-  let current = null;
-  let block = null;
-  const parseInlineArray = (raw) => {
-    const inner = raw.slice(1, -1).trim();
-    return inner ? inner.split(',').map((part) => part.trim()) : [];
-  };
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    let m;
-    if ((m = line.match(/^- ([a-z_]+): (.+)$/))) {
-      current = { [m[1]]: m[2].trim() };
-      items.push(current);
-      block = null;
-    } else if (current && (m = line.match(/^  ([a-z_]+):$/))) {
-      block = m[1];
-      current[block] = block === 'examples' ? [] : {};
-    } else if (current && (m = line.match(/^  ([a-z_]+): (.+)$/))) {
-      const value = m[2].trim();
-      current[m[1]] = value.startsWith('[') && value.endsWith(']') ? parseInlineArray(value) : value;
-      block = null;
-    } else if (current && block === 'examples' && (m = line.match(/^    - before: (.+)$/))) {
-      current.examples.push({ before: m[1].trim() });
-    } else if (current && block === 'examples' && current.examples.length && (m = line.match(/^      after: (.+)$/))) {
-      current.examples.at(-1).after = m[1].trim();
-    } else if (current && block === 'not_same_as' && (m = line.match(/^    ([^:\s]+): (.+)$/))) {
-      current.not_same_as[m[1]] = m[2].trim();
-    } else {
-      throw new Error(`${file}:${i + 1} 无法解析 YAML 行：${line}`);
-    }
-  }
-  return items;
-}
+test('loadDictionary loads YAML directly with enumerable memoized lazy recommended getter', () => {
+  const dict = loadDictionary();
+  const desc = Object.getOwnPropertyDescriptor(dict, 'recommended');
+  assert.ok(desc && typeof desc.get === 'function');
+  assert.equal(desc.enumerable, true);
+  assert.equal(desc.configurable, true);
+  assert.deepEqual(Object.keys(dict), ['avoid', 'register', 'recommended']);
+  assert.equal(dict.avoid.length, 51);
+  assert.equal(dict.register.length, 10);
+  const first = dict.recommended;
+  const second = dict.recommended;
+  assert.equal(first.length, 29);
+  assert.strictEqual(first, second, 'recommended getter must memoize after first access');
+  const serialized = JSON.parse(JSON.stringify(dict));
+  assert.equal(serialized.recommended.length, 29);
+});
 
-test('YAML dictionaries and derived JSON stay in full-field, exact-order parity for avoid, recommended and register', () => {
-  const expectedCounts = { avoid: 51, recommended: 29, register: 10 };
+test('YAML parser validates all 4 dictionaries, self-consistency of 51 avoid + 10 register entries, and fails fast', () => {
+  const expectedCounts = { avoid: 51, recommended: 29, register: 10, 'terms.example': 3 };
   for (const [name, count] of Object.entries(expectedCounts)) {
-    const yamlText = readFileSync(new URL(`../../dictionary/${name}.yaml`, import.meta.url), 'utf8');
-    const parsed = parseSimpleYamlList(yamlText, `dictionary/${name}.yaml`);
-    const json = data(name);
+    const parsed = yamlData(name);
     assert.equal(parsed.length, count, `${name}.yaml count`);
-    assert.equal(json.length, count, `${name}.json count`);
-    assert.deepStrictEqual(json, parsed, `${name}.json must match ${name}.yaml field-for-field`);
-    for (let i = 0; i < parsed.length; i += 1) {
-      assert.deepStrictEqual(Object.keys(json[i]), Object.keys(parsed[i]), `${name}[${i}] key order`);
+  }
+
+  const dict = loadDictionary();
+
+  // Verify every avoid.yaml entry has required fields and before/after self-consistency.
+  for (const entry of dict.avoid) {
+    for (const field of ['avoid', 'type', 'why', 'use']) {
+      assert.ok(typeof entry[field] === 'string' && entry[field].trim(), `${entry.avoid} 缺少 ${field}`);
+    }
+    assert.ok(Array.isArray(entry.examples) && entry.examples.length > 0, `${entry.avoid} 缺少例句`);
+    const profile = entry.profiles?.[0] ?? 'for-document';
+    for (const ex of entry.examples) {
+      assert.ok(ex.before && ex.after, `${entry.avoid} 例句不完整`);
+      const beforeRes = lintText(ex.before, { profile, dictionary: dict });
+      assert.ok(beforeRes.issues.some((i) => i.lexicon?.avoid === entry.avoid), `${entry.avoid} before 未命中：${ex.before}`);
+      const afterRes = lintText(ex.after, { profile, dictionary: dict });
+      assert.equal(afterRes.issues.filter((i) => i.lexicon).length, 0, `${entry.avoid} after 命中词表：${ex.after}`);
     }
   }
-  const registerEntries = data('register');
-  const seen = new Set();
-  for (const entry of registerEntries) {
+
+  // Verify register.yaml fields, types, exceptions and uniqueness.
+  const seenRegister = new Set();
+  for (const entry of dict.register) {
     for (const field of ['word', 'type', 'why', 'use']) {
       assert.ok(typeof entry[field] === 'string' && entry[field].trim(), `${entry.word} 缺少 ${field}`);
     }
@@ -136,13 +133,38 @@ test('YAML dictionaries and derived JSON stay in full-field, exact-order parity 
     for (const longer of entry.except ?? []) {
       assert.ok(longer.includes(entry.word), `${entry.word} 的例外“${longer}”不含该词`);
     }
-    assert.ok(!seen.has(entry.word), `语体词表重复词条：${entry.word}`);
-    seen.add(entry.word);
+    assert.ok(!seenRegister.has(entry.word), `语体词表重复词条：${entry.word}`);
+    seenRegister.add(entry.word);
   }
+
+  // Verify recommended.yaml uniqueness and not_same_as integrity.
+  const recWords = new Set(dict.recommended.map((e) => e.word));
+  assert.equal(recWords.size, 29);
+  for (const entry of dict.recommended) {
+    for (const k of Object.keys(entry.not_same_as ?? {})) {
+      assert.ok(recWords.has(k), `recommended ${entry.word} 引用了不存在的近义词：${k}`);
+    }
+  }
+
+  // Verify BOM + CRLF support and strict fail-fast errors with file:line.
+  assert.deepStrictEqual(
+    parseSimpleYamlList('\ufeff# comment\r\n- word: 测试\r\n  except: []\r\n', 'bom.yaml'),
+    [{ word: '测试', except: [] }],
+  );
+  assert.throws(() => parseSimpleYamlList('- word: x\n  examples:\n    - before: 只有前例\n', 'bad.yaml'), /bad\.yaml:3/);
+  assert.throws(() => parseSimpleYamlList('- word: x\n  examples:\n    - before: a\n    - before: b\n      after: c\n', 'bad2.yaml'), /bad2\.yaml:3/);
+  assert.throws(() => parseSimpleYamlList('- word: x\n  unknown_block:\n', 'bad3.yaml'), /bad3\.yaml:2/);
+  assert.throws(() => parseSimpleYamlList('- word: |\n  multiline\n', 'bad4.yaml'), /bad4\.yaml:1/);
+  for (const header of ['|-', '|+', '>-', '>+', '|2', '>2', '|-2', '|+2', '|2-', '>2+']) {
+    assert.throws(() => parseSimpleYamlList(`- word: ${header}\n  multiline\n`, 'scalar.yaml'), /scalar\.yaml:1.*不支持多行标量/, header);
+    assert.throws(() => parseSimpleYamlList(`- word: 测试\n  why: ${header}\n`, 'scalar2.yaml'), /scalar2\.yaml:2.*不支持多行标量/, header);
+  }
+  assert.throws(() => parseSimpleYamlList('- word: x\n  profiles: [a, b\n', 'bad5.yaml'), /bad5\.yaml:2/);
+  assert.throws(() => parseSimpleYamlList('  orphan: value\n', 'bad6.yaml'), /bad6\.yaml:1/);
 });
 
 test('avoid.yaml 大家 example avoids metaphor and uses the updated customer wording', () => {
-  const entry = data('avoid').find((item) => item.avoid === '大家');
+  const entry = loadDictionary().avoid.find((item) => item.avoid === '大家');
   assert.deepEqual(entry.examples, [
     { before: '大家争的是同一批客户。', after: '各品牌争的是同一批客户。' },
   ]);

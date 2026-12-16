@@ -172,3 +172,163 @@ test('不要 in instruction profile ignores 不要求 and 不要紧 while flaggi
   assert.equal(modal.files[0].extraction.segments, 1);
   assert.deepEqual(issuesFor(modal, 'I1').map((i) => [i.match, i.level]), [['不要', 'warning']]);
 });
+
+test('unclosed HTML with many quoted attributes stays linear and avoids ReDoS (B01)', (t) => {
+  const w = workspace(t);
+  const input = '<a ' + 'x="1" '.repeat(40) + '进行检查\n';
+  const t0 = performance.now();
+  const r = report(w.run(['--json'], input));
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 500, `ReDoS regression: ${elapsed.toFixed(1)}ms`);
+  assert.equal(issuesFor(r, 'G4').length, 1);
+});
+
+test('URLs, Markdown links, HTML anchors and Chinese slashes do not swallow editable prose (B02-B05)', (t) => {
+  const w = workspace(t);
+  const bareUrl = report(w.run(['--json'], '参考 https://example.com，请进行检查。'));
+  assert.deepEqual(issuesFor(bareUrl, 'G4').map((i) => i.match), ['进行']);
+
+  // Chinese path inside a bare URL remains protected.
+  const chineseUrlPath = report(w.run(['--json'], 'https://example.test/进行检查'));
+  assert.equal(issuesFor(chineseUrlPath, 'G4').length, 0);
+
+  const mdLink = report(w.run(['--json'], '查看 [文档](https://example.com/doc)，请进行检查。'));
+  assert.deepEqual(issuesFor(mdLink, 'G4').map((i) => i.match), ['进行']);
+
+  const anchor = report(w.run(['--json'], '<a href="https://example.com">进行检查</a>'));
+  assert.deepEqual(issuesFor(anchor, 'G4').map((i) => i.match), ['进行']);
+  assert.equal(issuesFor(anchor, 'G17').length, 0);
+
+  const slashes = report(w.run(['--json'], '支持开启/关闭并进行检查，方案A/方案B赋能用户。'));
+  assert.deepEqual(issuesFor(slashes, 'G4').map((i) => i.match), ['进行']);
+  assert.deepEqual(issuesFor(slashes, 'G6').map((i) => i.match), ['赋能']);
+
+  const realPath = report(w.run(['--json'], '路径：/进行检查 与 ./进行检查'));
+  assert.equal(issuesFor(realPath, 'G4').length, 0);
+
+  // Comma, Chinese enumeration comma and sentence punctuation before paths remain protected.
+  const punctPaths = report(w.run(['--json'], '请看 ./配置.md、./进行.md 和 /tmp/赋能.md。参考，./进行检查.md；./落地.md。'));
+  assert.equal(issuesFor(punctPaths, 'G4').length, 0);
+  assert.equal(issuesFor(punctPaths, 'G6').length, 0);
+});
+
+test('Markdown triple-backtick inline code, HTML comments and nested lists stay accurate (B06-B09)', (t) => {
+  const w = workspace(t);
+  const inlineTriple = report(w.run(['--json'], '```code``` 是行内代码。\n下一行进行检查。\n第三行赋能用户。'));
+  assert.deepEqual(issuesFor(inlineTriple, 'G4').map((i) => i.line), [2]);
+  assert.deepEqual(issuesFor(inlineTriple, 'G6').map((i) => i.line), [3]);
+
+  const inlineComment = report(w.run(['--json'], '<!-- 注释 --> 请进行检查。'));
+  assert.deepEqual(issuesFor(inlineComment, 'G4').map((i) => i.match), ['进行']);
+
+  const midLineComment = report(w.run(['--json'], '说明 <!-- 开始注释\n这里进行检查。\n-->'));
+  assert.equal(issuesFor(midLineComment, 'G4').length, 0);
+
+  const backtickCommentGuard = report(w.run(['--json'], '说明 `<!--` 语法\n正文进行检查。'));
+  assert.deepEqual(issuesFor(backtickCommentGuard, 'G4').map((i) => i.line), [2]);
+
+  const nestedList = report(w.run(['--json'], '- 第一项\n    - 进行检查。\n    1. 赋能团队。'));
+  assert.deepEqual(issuesFor(nestedList, 'G4').map((i) => i.line), [2]);
+  assert.deepEqual(issuesFor(nestedList, 'G6').map((i) => i.line), [3]);
+
+  const indentedCodeGuard = report(w.run(['--json'], '正文说明。\n\n    进行检查。'));
+  assert.equal(issuesFor(indentedCodeGuard, 'G4').length, 0);
+});
+
+test('Markdown images do not trigger for-chat C3 while real exclamation marks still fail (B11)', (t) => {
+  const w = workspace(t);
+  const img = report(w.run(['--json', '--profile', 'for-chat'], '![架构图](arch.png) 见上图。'), 0);
+  assert.equal(issuesFor(img, 'C3').length, 0);
+
+  const bang = report(w.run(['--json', '--profile', 'for-chat'], '保存!'), 1);
+  assert.equal(issuesFor(bang, 'C3').length, 1);
+});
+
+test('code scanner handles HTML entities, comments, JSX quotes, JS comparisons and unclosed quotes (B12-B14, B21)', (t) => {
+  const w = workspace(t);
+  w.write('entity.html', '<p>进行检查&nbsp;说明</p>\n');
+  const entity = report(w.run(['--json', 'entity.html']));
+  assert.deepEqual(issuesFor(entity, 'G4').map((i) => [i.line, i.col]), [[1, 4]]);
+
+  w.write('comment.html', '<!-- <div>进行检查</div> -->\n<!-- stc-disable-next-line -->\n<p>进行检查</p>\n<p>保存。</p>\n');
+  const comment = report(w.run(['--json', 'comment.html']));
+  assert.equal(issuesFor(comment, 'G4').length, 0);
+
+  w.write('jsx.tsx', 'const v = <p>点击"进行检查"</p>;\nif (a > b && c < d) { const s = "赋能"; }\n');
+  const jsx = report(w.run(['--json', 'jsx.tsx']));
+  assert.equal(issuesFor(jsx, 'G4').length, 1);
+  assert.equal(issuesFor(jsx, 'G17').length, 1);
+  assert.deepEqual(issuesFor(jsx, 'G6').map((i) => i.line), [2]);
+
+  w.write('unclosed.js', 'const a = "未闭合\nconst b = "进行检查";\n');
+  const unclosed = report(w.run(['--json', 'unclosed.js']));
+  assert.deepEqual(issuesFor(unclosed, 'G4').map((i) => [i.line, i.col]), [[2, 12]]);
+
+  // Arrow functions and comparisons never masquerade as JSX closing '>' while real JSX tags & nested handlers work.
+  const jsxCases = [
+    ['const fn = () => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const y = a > 1 ? "底子" : <p>保存</p>;\n', 'G23', ['底子']],
+    ['const x = a > 1 ? "进行检查" : <p>保存</p>;\n', 'G4', ['进行']],
+    ['const el = <button onClick={() => fn(a > b)}>进行检查</button>;\n', 'G4', ['进行']],
+    ['const mix = <p>保存</p> + "底子" + <p>确认</p>;\n', 'G23', ['底子']],
+    ['const frag = <>进行检查</>;\n', 'G4', ['进行']],
+    ['const nested = <p><span>前缀</span> 进行检查</p>;\n', 'G4', ['进行']],
+    ['const g1 = <T extends Foo>(x: T) => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const g2 = <const T extends Foo>(x: T) => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const g3 = <T = string>(x: T) => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const g4 = <T,>(x: T) => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const g5 = <T, U>(x: T) => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const g6 = <T extends Record<string, unknown>>(x: T) => "底子" + <p>保存</p>;\n', 'G23', ['底子']],
+    ['const btn = <Button disabled>进行检查</Button>;\n', 'G4', ['进行']],
+    ['const box = <div className="a"><input value=1>进行检查</div>;\n', 'G4', ['进行']],
+  ];
+  for (const [idx, [code, rule, expected]] of jsxCases.entries()) {
+    const fn = `jsx-state-${idx}.tsx`;
+    w.write(fn, code);
+    const res = report(w.run(['--json', fn]));
+    assert.deepEqual(issuesFor(res, rule).map((i) => i.match), expected, code);
+    assert.equal(issuesFor(res, 'G17').length, 0, code);
+  }
+  w.write('jsx-dialog.tsx', 'const d = <Dialog footer={<button onClick={() => fn(a > b)}>进行检查</button>}>弹窗底子</Dialog>;\n');
+  const dialog = report(w.run(['--json', 'jsx-dialog.tsx']));
+  assert.deepEqual(issuesFor(dialog, 'G4').map((i) => i.match), ['进行']);
+  assert.deepEqual(issuesFor(dialog, 'G23').map((i) => i.match), ['底子']);
+  assert.equal(issuesFor(dialog, 'G17').length, 0);
+
+  // Raw HTML <script>/<style> tags keep body JS/CSS strings isolated from HTML text scanning (#1A).
+  w.write('raw-script.html', '<br><script>const fn = () => "底子" + <p>保存</p>;</script><style>.a::after{content:"护城河"}</style><p>进行检查</p>\n');
+  const rawHtml = report(w.run(['--json', '--profile', 'for-web-dev', 'raw-script.html']));
+  assert.deepEqual(issuesFor(rawHtml, 'G23').map((i) => i.match), ['底子', '护城河']);
+  assert.deepEqual(issuesFor(rawHtml, 'G4').map((i) => i.match), ['进行']);
+  assert.equal(issuesFor(rawHtml, 'G17').length, 0);
+});
+
+test('G12 preview truncation keeps astral emoji code points intact without lone surrogates', (t) => {
+  const w = workspace(t);
+  const longEmoji = '这是一个用来测试的句子🚀' + '补充说明内容'.repeat(10) + '。\n';
+  const r = report(w.run(['--json'], longEmoji));
+  const g12 = issuesFor(r, 'G12');
+  assert.equal(g12.length, 1);
+  assert.equal(g12[0].match, '这是一个用来测试的句子🚀……');
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(g12[0].match), false);
+  const textOut = w.run(['--format', 'text'], longEmoji);
+  assert.equal(textOut.status, 0);
+  assert.equal(textOut.stdout.includes('\uFFFD'), false);
+});
+
+test('不应该/不应当 avoid double polarity hit (B15), 迷你 avoids W2 (B16), and 200-inch quote lines stay fast (E03)', (t) => {
+  const w = workspace(t);
+  const inst = report(w.run(['--json', '--profile', 'for-instruction-writing'], '不应该这样做，不应当跳过，但应该核对。'));
+  assert.deepEqual(issuesFor(inst, 'I1').map((i) => i.match), ['不应', '不应', '应该']);
+
+  const mini = report(w.run(['--json', '--profile', 'for-web-dev'], '迷你卡片，您好。'));
+  assert.equal(issuesFor(mini, 'W2').length, 0);
+  const mixed = report(w.run(['--json', '--profile', 'for-web-dev'], '你的卡片，您好。'));
+  assert.equal(issuesFor(mixed, 'W2').length, 1);
+
+  const manyInches = '12" '.repeat(201) + '支持 "保存"。\n';
+  const t0 = performance.now();
+  const res = report(w.run(['--json'], manyInches));
+  assert.ok(performance.now() - t0 < 500);
+  assert.deepEqual(issuesFor(res, 'G17').map((i) => i.match), ['"保存"']);
+});

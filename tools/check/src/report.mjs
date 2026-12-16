@@ -6,16 +6,32 @@ const PROFILES = {
 const clean = (text) => String(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
 const md = (text) => clean(text).replace(/([\\`*_[\]<>#|])/g, '\\$1');
 const sentence = (text) => /[。！？]$/.test(text) ? text : text + '。';
+const longestBacktickRun = (value, floor = 0) => {
+  let max = floor;
+  let run = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) === 96) {
+      run += 1;
+      if (run > max) max = run;
+    } else {
+      run = 0;
+    }
+  }
+  return max;
+};
 const inlineCode = (text) => {
   const value = clean(text);
-  const fence = '`'.repeat(Math.max(0, ...(value.match(/`+/g) ?? []).map((x) => x.length)) + 1);
+  const fence = '`'.repeat(longestBacktickRun(value, 0) + 1);
   return `${fence} ${value} ${fence}`;
 };
 
 function excerpt(issue) {
   const text = clean(issue.context ?? issue.match);
-  const start = Math.max(0, issue.col - 1 - 38);
-  const end = Math.min(text.length, Math.max(start + 120, issue.col + issue.match.length));
+  let start = Math.max(0, issue.col - 1 - 38);
+  let end = Math.min(text.length, Math.max(start + 120, issue.col + issue.match.length));
+  // Avoid slicing across a UTF-16 surrogate pair (e.g. emoji), which produces U+FFFD in UTF-8 output.
+  if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start -= 1;
+  if (end < text.length && text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end += 1;
   return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
 }
 
@@ -35,7 +51,9 @@ export function formatReport(report, { format = 'text', showWarnings = true } = 
     out.push('有文件未提取到可检查中文；空提取不证明内容正确。');
   }
   if (report.antiEcho) out.push(`Anti-Echo：${report.antiEcho.pending.length} 处待复核，${report.antiEcho.accepted.length} 处已记录保留理由。`);
-  if (!showWarnings && report.warnings) out.push('本次只展示需修改项。');
+  if (!showWarnings && report.warnings) {
+    out.push(report.antiEcho ? '本次只展示需修改项与待复核的 Anti-Echo 项。' : '本次只展示需修改项。');
+  }
   const issues = report.files.flatMap((f) => f.issues);
   if (!issues.length) {
     out.push(report.errors + report.warnings === 0
@@ -64,8 +82,7 @@ export function formatReport(report, { format = 'text', showWarnings = true } = 
       const contexts = [...new Set(group.map(excerpt))];
       for (const context of contexts) {
         if (markdown) {
-          const longest = Math.max(2, ...(context.match(/`+/g) ?? []).map((x) => x.length));
-          const fence = '`'.repeat(longest + 1);
+          const fence = '`'.repeat(longestBacktickRun(context, 2) + 1);
           out.push('原句：', '', fence + 'text', context, fence);
         } else out.push(`原文：“${context}”`);
       }

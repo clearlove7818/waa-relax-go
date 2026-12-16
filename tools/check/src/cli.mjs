@@ -1,11 +1,11 @@
 // The check command: checks Chinese text in files, directories or stdin against waa-relax-go.
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve, parse, isAbsolute, sep } from 'node:path';
 import { lintText, loadDictionary, PROFILES, STYLES, QUOTES, quoteStyle } from './core.mjs';
 import { isCodeFile } from './extract.mjs';
 import { formatReport } from './report.mjs';
-import { reviewAntiEcho } from './anti-echo.mjs';
+import { parseReviewDecisions, reviewAntiEcho } from './anti-echo.mjs';
 
 // Directories skipped when walking a directory: dependencies, build output, and names that start with ".".
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
@@ -38,9 +38,12 @@ Markdown 里含“✗”的行（规则文档里的反例）不检查。
 function parseArgs(argv) {
   const opts = { paths: [], json: false, maxErrors: 0, warnings: true, format: 'text', style: 'relax-go', quotes: 'auto' };
   let pathsOnly = false;
+  const setError = (message) => {
+    if (!opts.error) opts.error = message;
+  };
   const value = (flag, index) => {
     const item = argv[index];
-    if (!item || item.startsWith('--')) opts.error = `${flag} 后面必须写有效值。`;
+    if (!item || item.startsWith('--')) setError(`${flag} 后面必须写有效值。`);
     return item;
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -53,30 +56,33 @@ function parseArgs(argv) {
     else if (a === '--anti-echo') opts.antiEcho = true;
     else if (a === '--review-decisions') {
       opts.reviewDecisions = value(a, ++i);
-      if (!opts.reviewDecisions || opts.reviewDecisions.startsWith('--')) opts.error = '--review-decisions 后面必须写文件路径。';
+      if (!opts.reviewDecisions || opts.reviewDecisions.startsWith('--')) setError('--review-decisions 后面必须写文件路径。');
     }
     else if (a === '--profile') {
       opts.profile = value(a, ++i);
-      if (!opts.profile) opts.error = '--profile 后面必须写场景。';
+      if (!opts.profile) setError('--profile 后面必须写场景。');
     }
     else if (a === '--format') {
       opts.format = value(a, ++i);
-      if (!['text', 'markdown'].includes(opts.format)) opts.error = '--format 必须为 text 或 markdown。';
+      if (!['text', 'markdown'].includes(opts.format)) setError('--format 必须为 text 或 markdown。');
     }
     else if (a === '--style') opts.style = value(a, ++i);
     else if (a === '--quotes') opts.quotes = value(a, ++i);
     else if (a === '--max-errors') {
       const raw = value(a, ++i);
-      if (!/^\d+$/.test(raw ?? '')) opts.error = '--max-errors 必须为非负整数。';
-      opts.maxErrors = Number(raw);
+      const parsed = Number(raw);
+      if (!/^\d+$/.test(raw ?? '') || !Number.isSafeInteger(parsed) || parsed < 0) {
+        setError('--max-errors 必须为非负安全整数。');
+      }
+      opts.maxErrors = parsed;
     }
-    else if (a.startsWith('-')) opts.error = `未知选项：${a}`;
+    else if (a.startsWith('-')) setError(`未知选项：${a}`);
     else opts.paths.push(a);
   }
-  if (!Number.isSafeInteger(opts.maxErrors) || opts.maxErrors < 0) opts.error = '--max-errors 必须为非负安全整数。';
-  if (opts.reviewDecisions && !opts.antiEcho) opts.error = '--review-decisions 必须与 --anti-echo 一起使用。';
-  if (!STYLES.includes(opts.style)) opts.error = `未知风格：${opts.style}。可选：${STYLES.join('、')}`;
-  if (!QUOTES.includes(opts.quotes)) opts.error = `未知引号约定：${opts.quotes}。可选：${QUOTES.join('、')}`;
+  if (!Number.isSafeInteger(opts.maxErrors) || opts.maxErrors < 0) setError('--max-errors 必须为非负安全整数。');
+  if (opts.reviewDecisions && !opts.antiEcho) setError('--review-decisions 必须与 --anti-echo 一起使用。');
+  if (!STYLES.includes(opts.style)) setError(`未知风格：${opts.style}。可选：${STYLES.join('、')}`);
+  if (!QUOTES.includes(opts.quotes)) setError(`未知引号约定：${opts.quotes}。可选：${QUOTES.join('、')}`);
   return opts;
 }
 
@@ -84,7 +90,7 @@ function selectedInfo(path) {
   // Check each original component before resolve() can erase a symlink via "..".
   const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
   const root = parse(absolute).root;
-  const parts = absolute.slice(root.length).split(sep).filter(Boolean);
+  const parts = absolute.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let current = root;
   let info = lstatSync(root);
   for (const [index, part] of parts.entries()) {
@@ -99,6 +105,31 @@ function selectedInfo(path) {
 function readSelectedFile(path) {
   if (!selectedInfo(path).isFile()) throw new Error(`不是普通文件，未读取：${path}`);
   return readFileSync(resolve(path), 'utf8');
+}
+
+const STDIN_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+function readStdinUtf8() {
+  const chunks = [];
+  const buf = Buffer.allocUnsafe(65536);
+  let backoffMs = 1;
+  while (true) {
+    try {
+      const n = readSync(0, buf, 0, buf.length, null);
+      if (n === 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      backoffMs = 1;
+    } catch (error) {
+      if (error?.code === 'EAGAIN') {
+        Atomics.wait(STDIN_WAIT, 0, 0, backoffMs);
+        if (backoffMs < 16) backoffMs *= 2;
+        continue;
+      }
+      if (error?.code === 'EOF') break;
+      throw error;
+    }
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function collectFiles(dir, out) {
@@ -132,48 +163,73 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
     return 0;
   }
 
-  let inputs;
   let dictionary;
   let decisions;
+  let errors = 0;
+  let warnings = 0;
+  const report = [];
+  const chosenQuotes = quoteStyle(opts.style, opts.quotes);
+
   try {
+    let sources;
     if (opts.paths.length) {
       const files = new Map();
       for (const path of opts.paths) {
         const info = selectedInfo(path);
         if (!info.isDirectory() && !info.isFile()) throw new Error(`不是普通文件或目录，未读取：${path}`);
-        for (const file of info.isDirectory() ? collectFiles(resolve(path), []) : [resolve(path)]) files.set(resolve(file), resolve(file));
+        if (info.isDirectory()) {
+          for (const file of collectFiles(resolve(path), [])) files.set(file, file);
+        } else {
+          const resolved = resolve(path);
+          files.set(resolved, resolved);
+        }
       }
       if (!files.size) throw new Error('所选目录没有可检查的文件；未完成内容检查。');
-      inputs = [...files.values()].map((path) => ({ path, text: readSelectedFile(path) }));
+      sources = [...files.values()];
     } else if (process.stdin.isTTY) {
       throw new Error(`请指定文件或目录，或通过标准输入传入文字。\n\n${checkHelp(usage)}`);
     } else {
-      inputs = [{ path: 'stdin.md', text: readFileSync(0, 'utf8') }];
+      sources = null;
     }
-    if (inputs.every(({ text }) => !text.trim())) throw new Error('输入为空；未完成内容检查。');
+
     dictionary = loadDictionary();
     if (opts.reviewDecisions) {
-      decisions = JSON.parse(readSelectedFile(opts.reviewDecisions));
-      reviewAntiEcho([], decisions);
+      decisions = parseReviewDecisions(JSON.parse(readSelectedFile(opts.reviewDecisions)));
     }
+
+    // Stream file-by-file to avoid retaining every file's raw text in memory simultaneously,
+    // while still checking emptiness and read errors before emitting any report output.
+    let hasNonEmpty = false;
+    const processOne = (path, text) => {
+      if (text.trim()) hasNonEmpty = true;
+      const { profile, issues, extraction } = lintText(text, { path, profile: opts.profile, dictionary, style: opts.style, quotes: opts.quotes });
+      const shown = opts.warnings ? issues : issues.filter((x) => x.level === 'error' || (opts.antiEcho && x.rule === 'G20'));
+      for (const issue of issues) {
+        if (issue.level === 'error') errors += 1;
+        else if (issue.level === 'warning') warnings += 1;
+      }
+      report.push({
+        path, profile, style: opts.style, quotes: chosenQuotes, extraction, issues: shown,
+        ...(opts.antiEcho ? { contentHash: createHash('sha256').update(text).digest('hex') } : {}),
+      });
+    };
+
+    if (sources) {
+      for (const path of sources) {
+        processOne(path, readFileSync(path, 'utf8'));
+      }
+    } else {
+      processOne('stdin.md', readStdinUtf8());
+    }
+
+    if (!hasNonEmpty) throw new Error('输入为空；未完成内容检查。');
   } catch (error) {
     console.error(`无法检查输入或复核数据：${error.message}`);
     return 2;
   }
-  let errors = 0;
-  let warnings = 0;
-  const report = [];
-  for (const { path, text } of inputs) {
-    const { profile, issues, extraction } = lintText(text, { path, profile: opts.profile, dictionary, style: opts.style, quotes: opts.quotes });
-    const shown = opts.warnings ? issues : issues.filter((x) => x.level === 'error' || (opts.antiEcho && x.rule === 'G20'));
-    errors += issues.filter((x) => x.level === 'error').length;
-    warnings += issues.filter((x) => x.level === 'warning').length;
-    report.push({ path, profile, style: opts.style, quotes: quoteStyle(opts.style, opts.quotes), extraction, issues: shown,
-      ...(opts.antiEcho ? { contentHash: createHash('sha256').update(text).digest('hex') } : {}) });
-  }
 
   const antiEcho = opts.antiEcho ? reviewAntiEcho(report, decisions) : undefined;
-  const result = { style: opts.style, quotes: quoteStyle(opts.style, opts.quotes), errors, warnings, files: report, ...(antiEcho ? { antiEcho } : {}) };
+  const result = { style: opts.style, quotes: chosenQuotes, errors, warnings, files: report, ...(antiEcho ? { antiEcho } : {}) };
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {

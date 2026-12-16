@@ -1,0 +1,79 @@
+// Strict zero-dependency parser for waa-relax-go's controlled YAML dictionary lists.
+// Supports comments, blank lines, "- key: value", "  key: value", inline "[a, b]" arrays,
+// "  examples:" (- before / after pairs), and "  not_same_as:" maps. Fails fast on unknown syntax.
+
+const BLOCK_SCALAR_RE = /^[|>](?:[+-]\d*|\d+[+-]?)?$/;
+
+function parseInlineArray(raw, file, lineNo) {
+  const inner = raw.slice(1, -1).trim();
+  if (!inner) return [];
+  const parts = inner.split(',').map((part) => part.trim());
+  if (parts.some((part) => !part)) {
+    throw new Error(`${file}:${lineNo} 行内数组包含空项：${raw}`);
+  }
+  return parts;
+}
+
+export function parseSimpleYamlList(text, file = '<yaml>') {
+  const items = [];
+  let current = null;
+  let block = null;
+  let pendingBeforeLine = 0;
+
+  const ensureCompleteExample = () => {
+    if (pendingBeforeLine) {
+      throw new Error(`${file}:${pendingBeforeLine} examples 条目缺少对应的 after`);
+    }
+  };
+
+  const lines = String(text).replace(/^\ufeff/, '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineNo = i + 1;
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    let m;
+    if ((m = line.match(/^- ([a-z_]+): (.+)$/))) {
+      ensureCompleteExample();
+      const value = m[2].trim();
+      if (BLOCK_SCALAR_RE.test(value)) throw new Error(`${file}:${lineNo} 不支持多行标量：${line}`);
+      current = { [m[1]]: value };
+      items.push(current);
+      block = null;
+    } else if (current && (m = line.match(/^  ([a-z_]+):$/))) {
+      ensureCompleteExample();
+      if (m[1] !== 'examples' && m[1] !== 'not_same_as') {
+        throw new Error(`${file}:${lineNo} 不支持的块字段：${m[1]}`);
+      }
+      block = m[1];
+      current[block] = block === 'examples' ? [] : {};
+    } else if (current && (m = line.match(/^  ([a-z_]+): (.+)$/))) {
+      ensureCompleteExample();
+      const value = m[2].trim();
+      if (BLOCK_SCALAR_RE.test(value)) throw new Error(`${file}:${lineNo} 不支持多行标量：${line}`);
+      if (value.startsWith('[')) {
+        if (!value.endsWith(']')) {
+          throw new Error(`${file}:${lineNo} 行内数组未闭合：${line}`);
+        }
+        current[m[1]] = parseInlineArray(value, file, lineNo);
+      } else {
+        current[m[1]] = value;
+      }
+      block = null;
+    } else if (current && block === 'examples' && (m = line.match(/^    - before: (.+)$/))) {
+      ensureCompleteExample();
+      current.examples.push({ before: m[1].trim() });
+      pendingBeforeLine = lineNo;
+    } else if (current && block === 'examples' && pendingBeforeLine && (m = line.match(/^      after: (.+)$/))) {
+      current.examples.at(-1).after = m[1].trim();
+      pendingBeforeLine = 0;
+    } else if (current && block === 'not_same_as' && (m = line.match(/^    ([^:\s]+): (.+)$/))) {
+      current.not_same_as[m[1]] = m[2].trim();
+    } else {
+      throw new Error(`${file}:${lineNo} 无法解析 YAML 行：${line}`);
+    }
+  }
+  ensureCompleteExample();
+  return items;
+}

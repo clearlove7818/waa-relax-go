@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
 test('CLI accepts documented options and rejects malformed arguments before reading', (t) => {
@@ -164,4 +165,68 @@ test('FIFO input is rejected without blocking, and is skipped during directory w
   const walked = report(w.run(['--json', w.root]));
   assert.equal(walked.files.length, 1);
   assert.equal(issuesFor(walked, 'G4').length, 1);
+});
+
+test('report keeps emoji UTF-8 valid (B19), handles many backticks (E02), preserves first CLI error (E05) and streams all-empty files safely', (t) => {
+  const w = workspace(t);
+  const emojiOut = w.run(['--format', 'text'], '🚀'.repeat(25) + '进行检查。' + '🎉'.repeat(50) + '\n');
+  assert.equal(emojiOut.status, 0);
+  assert.equal(emojiOut.stdout.includes('\uFFFD'), false);
+
+  const manyBackticks = w.run(['--format', 'markdown'], '`' + 'a`'.repeat(3000) + '进行检查。\n');
+  assert.equal(manyBackticks.status, 0);
+
+  const firstErr = w.run(['--unknown-first', '--max-errors', '-1'], '保存。\n');
+  assert.equal(firstErr.status, 2);
+  assert.match(firstErr.stderr, /--unknown-first/);
+
+  w.write('all-empty/a.md', '  \n');
+  w.write('all-empty/b.md', '\t\n');
+  const allEmpty = w.run(['--json', 'all-empty']);
+  assert.equal(allEmpty.status, 2);
+  assert.equal(allEmpty.stdout, '');
+
+  // Entry wrapper delays ESM import until after the Node 18+ check (E01).
+  const entrySource = readFileSync(new URL('../check.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(entrySource, /^\s*import\s+.*from\s+['"]\.\/check\/src\/cli\.mjs['"]/m);
+});
+
+test('large (>150 KB) chunked piped stdin completes cleanly without macOS EAGAIN failures', async () => {
+  const entry = fileURLToPath(new URL('../check.mjs', import.meta.url));
+  const line = '系统按配置导出报表并记录日志，确保任务状态清晰可查。\n';
+  const payload = line.repeat(2400) + '需要对其进行检查。\n'; // > 175 KB UTF-8
+  assert.ok(Buffer.byteLength(payload, 'utf8') > 150 * 1024);
+
+  const result = await new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [entry, '--json'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', reject);
+    child.on('close', (status) => resolvePromise({ status, stdout, stderr }));
+
+    // Write in 16 KB chunks spaced over ticks to exercise non-blocking pipe EAGAIN handling.
+    const buf = Buffer.from(payload, 'utf8');
+    let offset = 0;
+    const pump = () => {
+      if (offset >= buf.length) {
+        child.stdin.end();
+        return;
+      }
+      const next = buf.subarray(offset, offset + 16384);
+      offset += next.length;
+      if (child.stdin.write(next)) setTimeout(pump, 2);
+      else child.stdin.once('drain', () => setTimeout(pump, 2));
+    };
+    pump();
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.files[0].extraction.segments, 2401);
+  assert.deepEqual(issuesFor(parsed, 'G4').map((i) => i.match), ['进行']);
 });

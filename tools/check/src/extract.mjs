@@ -1,30 +1,67 @@
 // Turns a file into text segments to check. Each segment keeps its position in the file.
 
-const CJK = /[一-鿿]/;
+const CJK = /[\u4e00-\u9fff]/;
 const DISABLE = 'stc-disable-next-line';
 
 const mask = (s) => s.replace(/[^\r\n]/g, ' ');
+const INLINE_CODE_RE = /(`+)[\s\S]*?\1/g;
+const MD_IMAGE_BANG_RE = /!(?=\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\]))/g;
+const MD_LINK_TARGET_RE = /\]\([^)]*\)/g;
+const BARE_URL_RE = /https?:\/\/(?:[A-Za-z0-9._~:%+-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?(?:[/?#][^\s<>"'()[\]\u3000-\u303f\uff00-\uffef]*)?/g;
+const INLINE_COMMENT_RE = /<!--.*?-->/g;
+const BRACE_VAR_RE = /\{[^{}]*\}/g;
+const PATH_LITERAL_RE = /(?<=^|[\s([（"'“‘「『：:,;、，；。])(?:\.{0,2}\/|~\/|\/)[A-Za-z0-9_\u4e00-\u9fff./%?=&#+\-]+/g;
+
+const VOID_HTML_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+const RAW_HTML_TAGS = new Set(['script', 'style']);
+const TAG_ABORT_CHARS = ';),?+&|';
+const IDENT_BEFORE_LT = /[A-Za-z0-9_$)]/;
+const TS_GENERIC_HEAD_RE = /^(?:const\s+)?[A-Za-z_$][\w$]*(?:\s+(?:extends|in)\b|\s*=|\s*,)/;
+
+const HTML_TAGS_RE = /<[A-Za-z][\w:-]*(?:\s+[^\s<>"'=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"'=]+))?)*\s*\/?>/g;
+const HTML_ATTRS_RE = /(\s+[^\s<>"'=]+\s*=\s*)(["'])([\s\S]*?)\2/g;
+const HTML_ENTITY_RE = /^&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);/;
+
+const LIST_ITEM_RE = /^ {0,3}(?:[-+*]|\d+[.)])\s+/;
+const INDENTED_LIST_RE = /^(?: {4,}|\t+)(?:[-+*]|\d+[.)])\s+/;
+
 const protectLiterals = (text) => text
-  .replace(/(`+)[\s\S]*?\1/g, mask)
-  .replace(/https?:\/\/\S+/g, mask)
-  .replace(/\]\([^)]*\)/g, (s) => ']' + mask(s.slice(1)))
-  .replace(/<!--.*?-->/g, mask)
-  .replace(/\{[^{}]*\}/g, mask)
-  .replace(/(?:\.{0,2}\/|~\/|\/)[A-Za-z0-9_\u4e00-\u9fff./%?=&#+\-]+/g, mask);
+  .replace(INLINE_CODE_RE, mask)
+  .replace(MD_IMAGE_BANG_RE, ' ')
+  .replace(MD_LINK_TARGET_RE, (s) => ']' + mask(s.slice(1)))
+  .replace(BARE_URL_RE, mask)
+  .replace(INLINE_COMMENT_RE, mask)
+  .replace(BRACE_VAR_RE, mask)
+  .replace(PATH_LITERAL_RE, mask);
 
 // Adapted from STC's syntax-quote masking; metadata remains fully protected here.
+// Unquoted HTML5 attribute values exclude quotes ([^\s<>"'=]+) to prevent exponential backtracking.
 function markdownQuotationLines(text) {
-  const chars = text.split('');
-  const tags = /<[A-Za-z][\w:-]*(?:\s+(?:[^\s<>"'=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?))*\s*\/?>/g;
-  const attributes = /(\s+[^\s<>"'=]+\s*=\s*)(["'])([\s\S]*?)\2/g;
-  for (const tag of text.matchAll(tags)) {
-    for (const attribute of tag[0].matchAll(attributes)) {
-      const first = tag.index + attribute.index + attribute[1].length;
-      chars[first] = ' ';
-      chars[first + attribute[3].length + 1] = ' ';
+  if (!text.includes('<')) return null;
+  let out = '';
+  let last = 0;
+  let changed = false;
+  HTML_TAGS_RE.lastIndex = 0;
+  let tag;
+  while ((tag = HTML_TAGS_RE.exec(text))) {
+    const rawTag = tag[0];
+    if (!rawTag.includes('"') && !rawTag.includes("'")) continue;
+    let localChanged = false;
+    const masked = rawTag.replace(HTML_ATTRS_RE, (_m, prefix, _q, value) => {
+      localChanged = true;
+      return `${prefix} ${value} `;
+    });
+    if (localChanged) {
+      out += text.slice(last, tag.index) + masked;
+      last = tag.index + rawTag.length;
+      changed = true;
     }
   }
-  return chars.join('').split(/\r?\n/);
+  if (!changed) return null;
+  out += text.slice(last);
+  return out.split(/\r?\n/);
 }
 
 /** Markdown and plain text: skip code, URLs, comments, and rule-doc bad examples (lines with ✗). */
@@ -35,47 +72,87 @@ export function segmentsFromMarkdown(text) {
   let inComment = false;
   let skipNext = false;
   let frontmatter = false;
-  text.split(/\r?\n/).forEach((raw, i) => {
+  let inList = false;
+  const rawLines = text.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const raw = rawLines[i];
     const trimmed = raw.trim();
-    if (i === 0 && trimmed === '---') { frontmatter = true; return; }
-    if (frontmatter) { if (trimmed === '---' || trimmed === '...') frontmatter = false; return; }
+    if (i === 0 && trimmed === '---') { frontmatter = true; inList = false; continue; }
+    if (frontmatter) { if (trimmed === '---' || trimmed === '...') frontmatter = false; continue; }
     if (fence) {
       const close = trimmed.match(/^(`+|~+)\s*$/);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      return;
+      continue;
     }
-    const open = trimmed.replace(/^(?:[-+*]|\d+[.)])\s+/, '').match(/^(`{3,}|~{3,})/);
+    const open = trimmed.replace(/^(?:[-+*]|\d+[.)])\s+/, '').match(/^(?:(`{3,})[^`]*$|(~{3,}))/);
     if (open) {
-      fence = open[1];
-      return;
+      fence = open[1] ?? open[2];
+      inList = false;
+      continue;
     }
+
+    let lineSource = raw;
     if (inComment) {
-      if (raw.includes('-->')) inComment = false;
-      return;
+      const end = lineSource.indexOf('-->');
+      if (end === -1) continue;
+      inComment = false;
+      lineSource = mask(lineSource.slice(0, end + 3)) + lineSource.slice(end + 3);
     }
-    if (/^\s*<!--.*stc-disable-next-line.*-->\s*$/.test(raw)) {
+    if (/^\s*<!--.*stc-disable-next-line.*-->\s*$/.test(lineSource)) {
       skipNext = true;
-      return;
+      continue;
     }
     if (skipNext) {
       skipNext = false;
-      return;
+      continue;
     }
-    if (trimmed.startsWith('<!--')) {
-      if (!raw.includes('-->')) inComment = true;
-      return;
+    if (lineSource.includes('✗')) {
+      inList = false;
+      continue;
     }
-    if (raw.includes('✗')) return;
-    if (/^\s*\[[^\]]+\]:\s*\S+/.test(raw)) return;
-    if (/^\s*(?:>| {4}|\t)/.test(raw)) return;
-    const line = protectLiterals(raw);
+    if (lineSource.includes('<!--')) {
+      const probe = lineSource.replace(INLINE_CODE_RE, mask).replace(INLINE_COMMENT_RE, mask);
+      const openAt = probe.indexOf('<!--');
+      if (openAt !== -1) {
+        inComment = true;
+        lineSource = lineSource.slice(0, openAt) + mask(lineSource.slice(openAt));
+      }
+    }
+    if (!lineSource.trim()) {
+      inList = false;
+      continue;
+    }
+    if (/^\s*\[[^\]]+\]:\s*\S+/.test(lineSource)) {
+      inList = false;
+      continue;
+    }
+    if (/^\s*>/.test(lineSource)) {
+      inList = false;
+      continue;
+    }
+    if (/^\s*(?: {4}|\t)/.test(lineSource)) {
+      if (!(inList && INDENTED_LIST_RE.test(lineSource))) {
+        inList = false;
+        continue;
+      }
+    } else {
+      inList = LIST_ITEM_RE.test(lineSource);
+    }
+
+    const line = protectLiterals(lineSource);
     if (CJK.test(line)) {
       const segment = { line: i + 1, col: 1, text: line };
-      const quotationText = line.split('').map((ch, col) => quotationLines[i][col] !== raw[col] ? ' ' : ch).join('');
-      if (quotationText !== line) segment.quotationText = quotationText;
+      const qLine = quotationLines?.[i];
+      if (qLine !== undefined && qLine !== raw) {
+        let quotationText = '';
+        for (let col = 0; col < line.length; col += 1) {
+          quotationText += qLine[col] !== raw[col] ? ' ' : line[col];
+        }
+        if (quotationText !== line) segment.quotationText = quotationText;
+      }
       segments.push(segment);
     }
-  });
+  }
   return segments;
 }
 
@@ -86,6 +163,11 @@ export function segmentsFromCode(text) {
   let col = 1;
   let disabledLine = -1;
   let i = 0;
+  let braceDepth = 0;
+  let jsxDepth = 0;
+  const tagStack = [];
+
+  const inTag = () => tagStack.length > 0 && tagStack.at(-1).braceDepth === braceDepth;
 
   const advance = (ch) => {
     if (ch === '\n') {
@@ -106,7 +188,7 @@ export function segmentsFromCode(text) {
       const end = text.indexOf('\n', i);
       const comment = text.slice(i, end === -1 ? text.length : end);
       if (comment.includes(DISABLE)) disabledLine = line + 1;
-      for (const c of comment) advance(c);
+      col += comment.length;
       i += comment.length;
       continue;
     }
@@ -114,25 +196,39 @@ export function segmentsFromCode(text) {
       const end = text.indexOf('*/', i + 2);
       const comment = text.slice(i, end === -1 ? text.length : end + 2);
       if (comment.includes(DISABLE)) disabledLine = line + comment.split('\n').length;
-      for (const c of comment) advance(c);
+      for (let k = 0; k < comment.length; k += 1) advance(comment[k]);
+      i += comment.length;
+      continue;
+    }
+    if (ch === '<' && text.startsWith('<!--', i)) {
+      const end = text.indexOf('-->', i + 4);
+      const comment = text.slice(i, end === -1 ? text.length : end + 3);
+      if (comment.includes(DISABLE)) disabledLine = line + comment.split('\n').length;
+      for (let k = 0; k < comment.length; k += 1) advance(comment[k]);
       i += comment.length;
       continue;
     }
     if (ch === "'" || ch === '"' || ch === '`') {
       const startLine = line;
       const startCol = col;
-      let value = '';
       advance(ch);
       i += 1;
+      let chunkStart = i;
+      let chunks = null;
       while (i < text.length && text[i] !== ch) {
         if (text[i] === '\\') {
-          value += mask(text.slice(i, i + 2));
+          if (!chunks) chunks = [];
+          if (i > chunkStart) chunks.push(text.slice(chunkStart, i));
+          chunks.push(mask(text.slice(i, i + 2)));
           advance(text[i]);
           advance(text[i + 1] ?? '');
           i += 2;
+          chunkStart = i;
           continue;
         }
         if (ch === '`' && text[i] === '$' && text[i + 1] === '{') {
+          if (!chunks) chunks = [];
+          if (i > chunkStart) chunks.push(text.slice(chunkStart, i));
           const start = i;
           advance(text[i++]);
           advance(text[i++]);
@@ -144,27 +240,94 @@ export function segmentsFromCode(text) {
             i += 1;
             if (depth === 0) break;
           }
-          value += mask(text.slice(start, i));
+          chunks.push(mask(text.slice(start, i)));
+          chunkStart = i;
           continue;
         }
         if (ch !== '`' && text[i] === '\n') break;
-        value += text[i];
         advance(text[i]);
         i += 1;
       }
-      advance(ch);
-      i += 1;
+      const value = chunks ? (i > chunkStart ? chunks.push(text.slice(chunkStart, i)) : null, chunks.join('')) : text.slice(chunkStart, i);
+      if (i < text.length && text[i] === ch) {
+        advance(ch);
+        i += 1;
+      }
       push(startLine, startCol + 1, value);
       continue;
     }
-    if (ch === '>') {
-      const startLine = line;
-      const startCol = col + 1;
-      let j = i + 1;
-      while (j < text.length && !'<{};'.includes(text[j])) j += 1;
-      const value = text.slice(i + 1, j);
-      if (CJK.test(value) && text[j] === '<') {
-        push(startLine, startCol, value);
+    if (ch === '{') {
+      braceDepth += 1;
+      advance(ch);
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      while (tagStack.length && tagStack.at(-1).braceDepth === braceDepth) tagStack.pop();
+      if (braceDepth > 0) braceDepth -= 1;
+      advance(ch);
+      i += 1;
+      continue;
+    }
+    if (ch === '<' && !inTag()) {
+      const prev = text[i - 1] ?? '';
+      if (next === '>') {
+        tagStack.push({ braceDepth, closing: false, name: '' });
+      } else if (next === '/' && (text[i + 2] === '>' || /[A-Za-z]/.test(text[i + 2] ?? ''))) {
+        const nameMatch = text.slice(i + 2, i + 40).match(/^[A-Za-z][\w:.-]*/);
+        tagStack.push({ braceDepth, closing: true, name: (nameMatch?.[0] ?? '').toLowerCase() });
+      } else if (/[A-Za-z]/.test(next ?? '') && !IDENT_BEFORE_LT.test(prev)) {
+        const ahead = text.slice(i + 1, i + 80);
+        if (!TS_GENERIC_HEAD_RE.test(ahead)) {
+          const nameMatch = ahead.match(/^[A-Za-z][\w:.-]*/);
+          tagStack.push({ braceDepth, closing: false, name: (nameMatch?.[0] ?? '').toLowerCase() });
+        }
+      }
+      advance(ch);
+      i += 1;
+      continue;
+    }
+    if (inTag()) {
+      if (ch === '>') {
+        const tag = tagStack.pop();
+        const selfClosing = !tag.closing && text[i - 1] === '/';
+        let canScanJsxText = false;
+        if (RAW_HTML_TAGS.has(tag.name)) {
+          canScanJsxText = false;
+        } else if (tag.closing) {
+          if (jsxDepth > 0) jsxDepth -= 1;
+          canScanJsxText = jsxDepth > 0;
+        } else if (!selfClosing) {
+          if (!VOID_HTML_TAGS.has(tag.name)) jsxDepth += 1;
+          canScanJsxText = !VOID_HTML_TAGS.has(tag.name) || jsxDepth > 0;
+        }
+        if (canScanJsxText) {
+          const startLine = line;
+          const startCol = col + 1;
+          let j = i + 1;
+          while (j < text.length) {
+            const c = text[j];
+            if (c === '&') {
+              const ent = HTML_ENTITY_RE.exec(text.slice(j, j + 40));
+              if (ent) { j += ent[0].length; continue; }
+            }
+            if (c === '<' || c === '{' || c === '}' || c === ';') break;
+            j += 1;
+          }
+          const value = text.slice(i + 1, j);
+          if (CJK.test(value) && text[j] === '<') {
+            push(startLine, startCol, value);
+            for (let k = i; k < j; k += 1) advance(text[k]);
+            i = j;
+            continue;
+          }
+        }
+        advance(ch);
+        i += 1;
+        continue;
+      }
+      if (TAG_ABORT_CHARS.includes(ch)) {
+        tagStack.pop();
       }
     }
     advance(ch);
@@ -173,9 +336,13 @@ export function segmentsFromCode(text) {
   return segments;
 }
 
-const afterDigit = (line, i) => /[0-9]/.test(line[i - 1] ?? '');
+const afterDigit = (line, i) => {
+  const code = line.charCodeAt(i - 1);
+  return code >= 48 && code <= 57;
+};
 // 12"，or 12" at line end: a digit before the quote and no letter or digit after it.
-const inchLike = (line, i) => afterDigit(line, i) && !/[\p{L}\p{N}]/u.test(line[i + 1] ?? '');
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+const inchLike = (line, i) => afterDigit(line, i) && !LETTER_OR_DIGIT.test(line[i + 1] ?? '');
 
 // Pairs ASCII double quotes left to right, omitting `skip`. An inch-like mark never opens a pair but may close one ("版本 2").
 function pairLine(line, marks, skip) {
@@ -197,21 +364,31 @@ function pairLine(line, marks, skip) {
  * post-digit quote as an inch mark and pick the pairing with the fewest leftovers.
  */
 export function asciiQuotePairs(source) {
+  if (!source.includes('"')) return [];
   const result = [];
   let start = 0;
   for (const line of source.split('\n')) {
-    const marks = [...line.matchAll(/"/g)].map((m) => m.index);
-    const score = (pairs, skip) => (marks.length - (skip >= 0 ? 1 : 0) - 2 * pairs.length) * 2
-      + (pairs.some(([a, b]) => a < skip && skip < b) ? 1 : 0);
-    let best = pairLine(line, marks, -1);
-    if (marks.length % 2) {
-      let bestScore = score(best, -1);
-      for (const skip of marks.filter((i) => afterDigit(line, i))) {
-        const pairs = pairLine(line, marks, skip);
-        if (score(pairs, skip) < bestScore) [best, bestScore] = [pairs, score(pairs, skip)];
+    if (line.includes('"')) {
+      const marks = [];
+      for (let pos = line.indexOf('"'); pos !== -1; pos = line.indexOf('"', pos + 1)) marks.push(pos);
+      const score = (pairs, skip) => (marks.length - (skip >= 0 ? 1 : 0) - 2 * pairs.length) * 2
+        + (pairs.some(([a, b]) => a < skip && skip < b) ? 1 : 0);
+      let best = pairLine(line, marks, -1);
+      if (marks.length % 2) {
+        let bestScore = score(best, -1);
+        for (const skip of marks) {
+          if (!afterDigit(line, skip)) continue;
+          const pairs = pairLine(line, marks, skip);
+          const s = score(pairs, skip);
+          if (s < bestScore) {
+            best = pairs;
+            bestScore = s;
+            if (bestScore === 0) break;
+          }
+        }
       }
+      for (const [a, b] of best) result.push({ index: start + a, text: line.slice(a, b + 1) });
     }
-    for (const [a, b] of best) result.push({ index: start + a, text: line.slice(a, b + 1) });
     start += line.length + 1;
   }
   return result;

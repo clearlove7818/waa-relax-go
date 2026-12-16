@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto';
 const HAN = '\\u4e00-\\u9fff';
 const CLAUSE = '[^。！？；;\\n|]';
 const TO_COMMA = '[^。！？；;，,\\n|]';
-// Match verb 点 while excluding nouns like 点击率, 要点, 节点 and other verbs like 点评, 点赞.
-const TAP = `(?:点击(?![率量数次])|点按|点选|单击|双击|轻点|(?:(?<![${HAN}])|(?<=[请可再先接需也就并或能]|只要))点(?![击评数位赞阵名率量按选]))`;
+// Match verb 点 while excluding nouns (点击率/要点/节点), verbs (点评/点赞), and clock times (3点 / 3 点).
+const TAP = `(?:点击(?![率量数次])|点按|点选|单击|双击|轻点|(?:(?<![${HAN}0-9０-９]|[0-9０-９][ \\t]+)|(?<=[请可再先接需也就并或能]|只要))点(?![击评数位赞阵名率量按选]))`;
 const TAP_RESULT = '(?:可以|即可|就能|才能|能够|可(?=[查进打展收编修切跳了筛排下复看选管])|进去|进入|查看|打开|展开|收起|编辑|切换|跳转|了解|筛选|排序|下载|复制|看到)';
 
 const OPERATION_TIPS = [
@@ -35,47 +35,53 @@ const UI_ECHO = [
   [INTERNAL_VOICE, '写给内部看的话可能留在界面上：按 W9 删掉，或改写为用户需要的对象、结果和操作'],
 ];
 
+const PAREN_EXCLUSION = /（(?:不|没有?|并非|也没有?)[^）\n]{0,40}）|\((?:不|没有?|并非|也没有?)[^)\n]{0,40}\)/g;
+const SELF_CERTIFY = /已(?:确认|确保)(?:不含|不包含|不涉及|没有|无)|已确认未(?:使用|采用|添加)/g;
+const PRODUCTION_TRADEOFF = /(?:本页|本页面|页面|界面|正文|文案|配图|插画|动画|视频)[^。！？；;\n|]{0,40}?[，,]\s*(?:没有|未)(?:添加|加入|使用|采用|引入)[^。！？；;\n|]{1,32}/g;
+const CHAT_RULE_REPORT = /(?:按|采用)\s*for[ -](?:web[ -]dev|chat|document|instruction[ -]writing)\s*(?:写|处理|审阅)/gi;
+
 export const UI_ECHO_ADVICE = '按 W9 三档判断：每次都要看的留在界面上，解释对象或口径的收进提示，复述控件、位置或内部制作意图的话删掉；无障碍与安全前提按需保留。';
 
 // These patterns identify review candidates. Necessity depends on the reader and task.
 export function antiEchoCandidates(text, profile) {
   const found = [];
-  const scan = (pattern, message, accept = () => true, suggestion) => {
-    for (const m of text.matchAll(pattern)) {
-      if (!accept(m[0])) continue;
-      if (found.some((f) => m.index < f.index + f.match.length && m.index + m[0].length > f.index)) continue;
-      found.push({ index: m.index, match: m[0], message, ...(suggestion ? { suggestion } : {}) });
+  const scan = (pattern, message, suggestion) => {
+    pattern.lastIndex = 0;
+    let m;
+    while ((m = pattern.exec(text))) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (found.some((f) => start < f.index + f.match.length && end > f.index)) continue;
+      found.push({ index: start, match: m[0], message, ...(suggestion ? { suggestion } : {}) });
     }
   };
-  scan(/（(?:不|没有?|并非|不是|也没有?)[^）\n]{0,40}）|\((?:不|没有?|并非|不是|也没有?)[^)\n]{0,40}\)/g,
-    '括号中的排除说明需要读者依据：删掉后会造成什么具体误解');
-  scan(/已(?:确认|确保)(?:不含|不包含|不涉及|没有|无)|已确认未(?:使用|采用|添加)/g,
-    '交付结尾的自证可能多余：核对读者是否要求这项检查结果');
+  scan(PAREN_EXCLUSION, '括号中的排除说明需要读者依据：删掉后会造成什么具体误解');
+  scan(SELF_CERTIFY, '交付结尾的自证可能多余：核对读者是否要求这项检查结果');
   // Negation alone also reports missing configuration, failures and scope.
   // Require both a described surface and an excluded production action.
-  scan(/(?:本页|本页面|页面|界面|正文|文案|配图|插画|动画|视频)[^。！？；;\n|]{0,40}?[，,]\s*(?:没有|未)(?:添加|加入|使用|采用|引入)[^。！？；;\n|]{1,32}/g,
-    '制作取舍可能多余：结合整句判断读者是否需要这项使用边界');
+  scan(PRODUCTION_TRADEOFF, '制作取舍可能多余：结合整句判断读者是否需要这项使用边界');
   if (profile === 'for-web-dev') {
     for (const [patterns, message] of UI_ECHO) {
-      for (const pattern of patterns) scan(pattern, message, undefined, UI_ECHO_ADVICE);
+      for (const pattern of patterns) scan(pattern, message, UI_ECHO_ADVICE);
     }
   }
   if (profile === 'for-chat') {
-    scan(/(?:按|采用)\s*for[ -](?:web[ -]dev|chat|document|instruction[ -]writing)\s*(?:写|处理|审阅)/gi,
-      '默认汇报所用规则可能多余：用户询问方法时再说明');
+    scan(CHAT_RULE_REPORT, '默认汇报所用规则可能多余：用户询问方法时再说明');
   }
   return found.sort((a, b) => a.index - b.index);
 }
 
 export function antiEchoFingerprint(path, issue, contentHash = '') {
   // Bind a decision to its source and complete excerpt, not a global phrase allowlist.
+  // Preserve the 7-tuple layout (including issue.field ?? '') for hash parity.
   return createHash('sha256').update(JSON.stringify([
     String(path).replaceAll('\\', '/'), contentHash, issue.field ?? '', issue.line, issue.col,
     issue.context ?? issue.match, issue.match,
   ])).digest('hex');
 }
 
-export function reviewAntiEcho(files, document = { version: 1, decisions: [] }) {
+export function parseReviewDecisions(document = { version: 1, decisions: [] }) {
+  if (document instanceof Map) return document;
   if (document?.version !== 1 || !Array.isArray(document.decisions)) {
     throw new Error('Anti-Echo 复核文件必须包含 version: 1 和 decisions 数组。');
   }
@@ -87,10 +93,16 @@ export function reviewAntiEcho(files, document = { version: 1, decisions: [] }) 
     if (decisions.has(item.id)) throw new Error(`复核编号重复：${item.id}`);
     decisions.set(item.id, item.reason.trim());
   }
+  return decisions;
+}
+
+export function reviewAntiEcho(files, document = { version: 1, decisions: [] }) {
+  const decisions = parseReviewDecisions(document);
   const pending = [];
   const accepted = [];
   for (const file of files) {
-    for (const issue of file.issues.filter((i) => i.rule === 'G20')) {
+    for (const issue of file.issues) {
+      if (issue.rule !== 'G20') continue;
       const id = antiEchoFingerprint(file.path, issue, file.contentHash);
       const finding = { id, path: file.path, line: issue.line, col: issue.col, match: issue.match, context: issue.context ?? issue.match };
       if (decisions.has(id)) accepted.push({ ...finding, reason: decisions.get(id) });

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { loadDictionary } from '../check/src/core.mjs';
+import { compileRegister, registerHits } from '../check/src/register.mjs';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
 test('G23 flags spoken words, slang and metaphors in formal documents as non-blocking warnings', (t) => {
@@ -41,7 +42,7 @@ test('G23 skips except compounds and every register example before hits while af
   assert.equal(r.files[0].extraction.segments, 3);
   assert.equal(issuesFor(r, 'G23').length, 0);
 
-  const entries = JSON.parse(readFileSync(new URL('../check/data/register.json', import.meta.url), 'utf8'));
+  const entries = loadDictionary().register;
   for (const entry of entries) {
     for (const { before, after } of entry.examples) {
       const hitBefore = report(w.run(['--json', '--profile', 'for-document'], before));
@@ -72,6 +73,23 @@ test('G23 exempts same-line quotes while checking text between English quotes an
 
   const crossLine = report(w.run(['--json', '--profile', 'for-document'], '访谈原话：“人和\n钱都在”。'));
   assert.deepEqual(issuesFor(crossLine, 'G23').map((i) => i.match), ['钱']);
+
+  // Standalone registerHits() keeps Chinese-quote protection enabled by default.
+  const compiled = compileRegister(loadDictionary().register, 'formal');
+  assert.deepEqual(registerHits('客户说「帮我搞定」和“多少钱”。', compiled), []);
+  assert.deepEqual(registerHits('客户说「这是 "AI」；方案打法称为 "ChatGPT"。', compiled).map((h) => h.match), ['打法']);
+});
+
+test('G23 checks Markdown HTML attribute prose while keeping nested quotes exempt (B10)', (t) => {
+  const w = workspace(t);
+  const attr = report(w.run(['--json', '--profile', 'for-document'], '<img alt="全部一起买" title="多少钱">'));
+  assert.equal(attr.files[0].extraction.segments, 1);
+  assert.deepEqual(issuesFor(attr, 'G23').map((i) => i.match), ['买', '多少钱']);
+
+  const nestedQuote = report(w.run(['--json', '--profile', 'for-document'], '<img alt=\'点击"买"\'>'));
+  assert.equal(nestedQuote.files[0].extraction.segments, 1);
+  assert.equal(issuesFor(nestedQuote, 'G23').length, 0);
+  assert.equal(issuesFor(nestedQuote, 'G17').length, 1);
 });
 
 test('G23 skips for-chat and for-instruction-writing profiles', (t) => {

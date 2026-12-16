@@ -3,8 +3,7 @@
 import { asciiQuotePairs, isCodeFile, isJsonFile } from './extract.mjs';
 
 const EVERY_SCOPE = new Set(['俚语', '比喻']);
-const HAN = '\\u4e00-\\u9fff';
-const HAS_HAN = new RegExp(`[${HAN}]`);
+const HAS_HAN = /[\u4e00-\u9fff]/;
 const CHINESE_QUOTES = /“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』/g;
 const blank = (s) => ' '.repeat(s.length);
 
@@ -37,16 +36,26 @@ function excepted(text, index, word, exceptions = []) {
   });
 }
 
-/** Return [{ index, match, entry }] sorted by position; overlapping hits keep the longer word. */
-export function registerHits(source, compiled) {
-  if (!compiled.length) return [];
-  // Mask Chinese quotes before pairing ASCII quotes so a stray " inside 「」 cannot pair outside.
-  let text = source.replace(CHINESE_QUOTES, blank);
-  for (const pair of asciiQuotePairs(text)) {
+function maskChineseAsciiQuotes(text) {
+  if (!text.includes('"')) return text;
+  const pairs = asciiQuotePairs(text);
+  let out = '';
+  let last = 0;
+  for (const pair of pairs) {
     if (HAS_HAN.test(pair.text)) {
-      text = text.slice(0, pair.index) + blank(pair.text) + text.slice(pair.index + pair.text.length);
+      out += text.slice(last, pair.index) + blank(pair.text);
+      last = pair.index + pair.text.length;
     }
   }
+  return last === 0 ? text : out + text.slice(last);
+}
+
+/** Return [{ index, match, entry }] sorted by position; overlapping hits keep the longer word. */
+export function registerHits(source, compiled, { chineseQuotesMasked = false } = {}) {
+  if (!compiled.length) return [];
+  // Mask Chinese quotes before pairing ASCII quotes so a stray " inside 「」 cannot pair outside.
+  let text = chineseQuotesMasked ? source : source.replace(CHINESE_QUOTES, blank);
+  text = maskChineseAsciiQuotes(text);
   const hits = [];
   for (const { entry, word } of compiled) {
     if (!word) continue;

@@ -4,6 +4,7 @@ import { issueAdvice } from './advice.mjs';
 import { asciiQuotePairs, segmentsFromCode, segmentsFromMarkdown, isCodeFile, isJsonFile } from './extract.mjs';
 import { antiEchoCandidates } from './anti-echo.mjs';
 import { compileRegister, registerHits, registerScope } from './register.mjs';
+import { parseSimpleYamlList } from './yaml.mjs';
 
 export const PROFILES = ['for-chat', 'for-document', 'for-web-dev', 'for-instruction-writing'];
 export const STYLES = ['relax-go', 'tech-doc'];
@@ -26,40 +27,106 @@ const TYPE_RULE = {
 const MAX_SENTENCE = 40;
 const CJK = '\\u4e00-\\u9fff';
 const HAS_CJK = new RegExp(`[${CJK}]`);
+const G19_RE = new RegExp(`[${CJK}][A-Za-z0-9]|[A-Za-z0-9][${CJK}]`, 'g');
+const CHINESE_QUOTES_RE = /“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』/g;
+const W1_RE = /他们|她们|它们|咱们|(?<!其)[他她它](?!们)/g;
+const D1_RE = /(?<!其)[他她它]们?/g;
+const I2_RE = /必须(?:尽量|尽可能|考虑|避免)/g;
+const C3_RE = /[！!]/g;
+const WRONG_QUOTES_CURLY = /[「」『』]/g;
+const WRONG_QUOTES_CORNER = /[“”‘’]/g;
+const SENTENCE_SPLIT_RE = /[。！？；|\n]/;
+const USES_NIN_RE = /您/;
+const USES_NI_RE = /(?<!迷)你(?!们)/;
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const blank = (s) => ' '.repeat(s.length);
+
+const avoidCompileCache = new WeakMap();
+const registerCompileCache = new WeakMap();
+
+const readDictionaryYaml = (name) => {
+  const url = new URL(`../../../dictionary/${name}.yaml`, import.meta.url);
+  return parseSimpleYamlList(readFileSync(url, 'utf8'), `dictionary/${name}.yaml`);
+};
 
 export function loadDictionary() {
-  const read = (name) => JSON.parse(readFileSync(new URL(`../data/${name}.json`, import.meta.url), 'utf8'));
-  return { avoid: read('avoid'), recommended: read('recommended'), register: read('register') };
+  const dict = {
+    avoid: readDictionaryYaml('avoid'),
+    register: readDictionaryYaml('register'),
+  };
+  let recommendedCache;
+  Object.defineProperty(dict, 'recommended', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (recommendedCache === undefined) recommendedCache = readDictionaryYaml('recommended');
+      return recommendedCache;
+    },
+  });
+  return dict;
 }
 
-function compileEntry(entry) {
-  const patterns = [];
-  for (let alt of entry.avoid.split(' / ')) {
-    alt = alt.replace(/（[^）]*）/g, '').trim();
-    alt = alt.split(' + ')[0].trim();
-    if (alt.startsWith('不是 X')) {
-      patterns.push(/不是[^。！？\n]{1,30}?而是/g);
-    } else if (alt.includes('……')) {
-      const [head, tail] = alt.split('……');
-      patterns.push(new RegExp(`${escape(head)}[^。！？\\n]{0,30}?${escape(tail)}`, 'g'));
-    } else if (alt === '进行') {
-      patterns.push(/进行(?!中)/g);
-    } else if (alt === '应') {
-      // Modal 应 only: skip 应用、对应、响应、应对 and the like, and 不应 (its own entry).
-      patterns.push(/(?<![不对相响适回供答呼反])应(?![用对答急聘该当变])/g);
-    } else if (alt === '务必') {
-      // Nouns ending in 务 followed by 必须 are standard requirements.
-      patterns.push(/务必(?!须)/g);
-    } else if (alt === '不要') {
-      // Skip common non-modal compounds such as 不要求 and 不要紧.
-      patterns.push(/不要(?!求|紧)/g);
-    } else {
-      patterns.push(new RegExp(escape(alt), 'g'));
+function compileAvoidForProfile(avoidList, profile) {
+  let byProfile = Array.isArray(avoidList) ? avoidCompileCache.get(avoidList) : null;
+  if (byProfile?.has(profile)) return byProfile.get(profile);
+
+  const literalMap = new Map();
+  const specials = [];
+  for (const entry of avoidList ?? []) {
+    if (entry.profiles?.length && !entry.profiles.includes(profile)) continue;
+    const rule = entry.type === '人称代词' ? (profile === 'for-web-dev' ? 'W1' : 'D1') : TYPE_RULE[entry.type] ?? 'G3';
+    for (let alt of entry.avoid.split(' / ')) {
+      alt = alt.replace(/（[^）]*）/g, '').trim();
+      alt = alt.split(' + ')[0].trim();
+      if (!alt) continue;
+      if (alt.startsWith('不是 X')) {
+        specials.push({ entry, rule, pattern: /不是[^。！？\n]{1,30}?而是/g });
+      } else if (alt.includes('……')) {
+        const [head, tail] = alt.split('……');
+        specials.push({ entry, rule, pattern: new RegExp(`${escape(head)}[^。！？\\n]{0,30}?${escape(tail)}`, 'g') });
+      } else if (alt === '进行') {
+        specials.push({ entry, rule, pattern: /进行(?!中)/g });
+      } else if (alt === '应') {
+        // Modal 应 only: skip 应用、对应、响应、应对 and the like, and 不应 (its own entry).
+        specials.push({ entry, rule, pattern: /(?<![不对相响适回供答呼反])应(?![用对答急聘该当变])/g });
+      } else if (alt === '务必') {
+        // Nouns ending in 务 followed by 必须 are standard requirements.
+        specials.push({ entry, rule, pattern: /务必(?!须)/g });
+      } else if (alt === '不要') {
+        // Skip common non-modal compounds such as 不要求 and 不要紧.
+        specials.push({ entry, rule, pattern: /不要(?!求|紧)/g });
+      } else {
+        literalMap.set(alt, { entry, rule });
+      }
     }
   }
-  return patterns;
+  const literalKeys = [...literalMap.keys()].sort((a, b) => b.length - a.length);
+  const literalRe = literalKeys.length ? new RegExp(literalKeys.map(escape).join('|'), 'g') : null;
+  const compiled = { literalRe, literalMap, specials };
+
+  if (Array.isArray(avoidList)) {
+    if (!byProfile) {
+      byProfile = new Map();
+      avoidCompileCache.set(avoidList, byProfile);
+    }
+    byProfile.set(profile, compiled);
+  }
+  return compiled;
+}
+
+function getCompiledRegister(registerList, scope) {
+  if (!scope) return [];
+  if (!Array.isArray(registerList)) return compileRegister(registerList, scope);
+  let byScope = registerCompileCache.get(registerList);
+  if (byScope?.has(scope)) return byScope.get(scope);
+  const compiled = compileRegister(registerList, scope);
+  if (!byScope) {
+    byScope = new Map();
+    registerCompileCache.set(registerList, byScope);
+  }
+  byScope.set(scope, compiled);
+  return compiled;
 }
 
 export function detectProfile(path) {
@@ -91,33 +158,63 @@ function contextAdvice(rule, entry, style) {
 }
 
 function locate(segment, index) {
+  if (!segment.text.includes('\n')) return { line: segment.line, col: segment.col + index };
   const before = segment.text.slice(0, index);
   const newlines = before.split('\n').length - 1;
   if (newlines === 0) return { line: segment.line, col: segment.col + index };
   return { line: segment.line + newlines, col: index - before.lastIndexOf('\n') };
 }
 
+function previewStart(text, maxCodePoints = 12) {
+  let end = 0;
+  let count = 0;
+  while (end < text.length && count < maxCodePoints) {
+    const cp = text.codePointAt(end);
+    end += cp > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return text.slice(0, end);
+}
+
 function sentenceLength(sentence) {
-  const cjk = (sentence.match(new RegExp(`[${CJK}]`, 'g')) || []).length;
-  const words = (sentence.match(/[A-Za-z0-9]+/g) || []).length;
-  return cjk + words;
+  let count = 0;
+  let inWord = false;
+  for (let i = 0; i < sentence.length; i += 1) {
+    const c = sentence.charCodeAt(i);
+    if (c >= 0x4e00 && c <= 0x9fff) {
+      count += 1;
+      inWord = false;
+    } else if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      if (!inWord) {
+        count += 1;
+        inWord = true;
+      }
+    } else {
+      inWord = false;
+    }
+  }
+  return count;
 }
 
 /** Returns a sorted list of issues: { line, col, rule, level, message, match }. */
 export function lintSegments(segments, profile, dictionary, { style = 'relax-go', quotes = 'auto', register = registerScope(profile) } = {}) {
   const issues = [];
-  const entries = dictionary.avoid
-    .filter((e) => !e.profiles?.length || e.profiles.includes(profile))
-    .map((e) => ({ entry: e, patterns: compileEntry(e) }));
-  const registerWords = compileRegister(dictionary.register, register);
+  const { literalRe, literalMap, specials } = compileAvoidForProfile(dictionary.avoid, profile);
+  const registerWords = getCompiledRegister(dictionary.register, register);
   const chosenQuotes = quoteStyle(style, quotes);
+  const wrongQuotes = chosenQuotes === 'curly' ? WRONG_QUOTES_CURLY : WRONG_QUOTES_CORNER;
+  const quoteSuggestion = chosenQuotes === 'corner' ? '可编辑中文按当前约定使用「」和嵌套『』。' : '可编辑中文按当前约定使用“”和嵌套‘’。';
 
   const add = (segment, index, rule, level, message, match, entry, advice) => {
     const lexicon = entry
       ? (entry.avoid !== undefined ? { avoid: entry.avoid, type: entry.type } : { word: entry.word, type: entry.type })
       : undefined;
-    issues.push({ ...locate(segment, index), rule, level, message, match,
-      ...issueAdvice(rule, message, entry, match), ...(advice ?? {}),
+    const resolvedAdvice = advice && advice.title !== undefined && advice.reason !== undefined && advice.suggestion !== undefined
+      ? advice
+      : { ...issueAdvice(rule, message, entry, match), ...(advice ?? {}) };
+    issues.push({
+      ...locate(segment, index), rule, level, message, match,
+      ...resolvedAdvice,
       ...(lexicon ? { lexicon } : {}),
     });
   };
@@ -132,40 +229,52 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
 
   for (const original of segments) {
     // Both Chinese quote families protect mentions; selected typography is checked separately.
-    const segment = { ...original, text: original.text.replace(/“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』/g, (s) => ' '.repeat(s.length)) };
-    for (const { entry, patterns } of entries) {
-      const rule = entry.type === '人称代词' ? (profile === 'for-web-dev' ? 'W1' : 'D1') : TYPE_RULE[entry.type] ?? 'G3';
-      for (const pattern of patterns) {
-        scan(segment, pattern, (m) =>
-          add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`,
-            m[0], entry, contextAdvice(rule, entry, style)),
-        );
+    const maskedText = original.text.replace(CHINESE_QUOTES_RE, blank);
+    const segment = { ...original, text: maskedText };
+
+    if (literalRe) {
+      scan(segment, literalRe, (m) => {
+        const { entry, rule } = literalMap.get(m[0]);
+        add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`,
+          m[0], entry, contextAdvice(rule, entry, style));
+      });
+    }
+    for (const { entry, rule, pattern } of specials) {
+      scan(segment, pattern, (m) =>
+        add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`,
+          m[0], entry, contextAdvice(rule, entry, style)),
+      );
+    }
+
+    if (registerWords.length) {
+      // Pass quotationText (HTML attribute quotes already masked) with Chinese quotes masked so G23 checks HTML attribute prose.
+      const regText = original.quotationText !== undefined
+        ? original.quotationText.replace(CHINESE_QUOTES_RE, blank)
+        : maskedText;
+      for (const hit of registerHits(regText, registerWords, { chineseQuotesMasked: true })) {
+        add(segment, hit.index, 'G23', 'warning', `${hit.entry.type}：${hit.entry.why}。推荐写法：${hit.entry.use}`, hit.match, hit.entry);
       }
     }
 
-    for (const hit of registerHits(segment.text, registerWords)) {
-      add(segment, hit.index, 'G23', 'warning', `${hit.entry.type}：${hit.entry.why}。推荐写法：${hit.entry.use}`, hit.match, hit.entry);
-    }
-
     if (profile === 'for-web-dev') {
-      scan(segment, /他们|她们|它们|咱们|(?<!其)[他她它](?!们)/g, (m) =>
+      scan(segment, W1_RE, (m) =>
         add(segment, m.index, 'W1', 'warning', '界面代词可能指代不清；核对对象、固定文本和项目称呼后决定是否写名称', m[0]),
       );
-      if (/您/.test(segment.text)) usesNin = true;
-      if (/你(?!们)/.test(segment.text)) usesNi = true;
+      if (!usesNin && USES_NIN_RE.test(segment.text)) usesNin = true;
+      if (!usesNi && USES_NI_RE.test(segment.text)) usesNi = true;
     }
     if (profile === 'for-document') {
-      scan(segment, /(?<!其)[他她它]们?/g, (m) =>
+      scan(segment, D1_RE, (m) =>
         add(segment, m.index, 'D1', 'warning', '文档代词可能指代不清；核对上下文与固定引用后决定是否写名称', m[0]),
       );
     }
     if (profile === 'for-instruction-writing') {
-      scan(segment, /必须(?:尽量|尽可能|考虑|避免)/g, (m) =>
+      scan(segment, I2_RE, (m) =>
         add(segment, m.index, 'I2', 'warning', '可能混用要求与推荐；先确认原强度，不擅自升级或改变权限', m[0]),
       );
     }
     if (profile === 'for-chat') {
-      scan(segment, /[！!]/g, (m) => add(segment, m.index, 'C3', 'error', '对话里不得使用感叹号', m[0]));
+      scan(segment, C3_RE, (m) => add(segment, m.index, 'C3', 'error', '对话里不得使用感叹号', m[0]));
     }
 
     for (const candidate of antiEchoCandidates(segment.text, profile)) {
@@ -173,27 +282,30 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
         undefined, candidate.suggestion ? { suggestion: candidate.suggestion } : undefined);
     }
 
-    const wrongQuotes = chosenQuotes === 'curly' ? /[「」『』]/g : /[“”‘’]/g;
-    const quoteSuggestion = chosenQuotes === 'corner' ? '可编辑中文按当前约定使用「」和嵌套『』。' : '可编辑中文按当前约定使用“”和嵌套‘’。';
-    if (chosenQuotes !== 'preserve') scan(original, wrongQuotes, (m) =>
-      add(original, m.index, 'G17', 'error', `与本次 ${chosenQuotes} 引号约定不同；固定引用或项目约定使用 --quotes 覆盖`, m[0], undefined,
-        { title: '引号与选定约定不一致', reason: '这是显式选择的排版约定，不是普遍语言错误。', suggestion: quoteSuggestion + '固定引文保持原样，可用 --quotes preserve 单独复核。' }),
-    );
-    for (const pair of asciiQuotePairs(original.quotationText ?? original.text)) {
-      if (HAS_CJK.test(pair.text)) {
-        add(original, pair.index, 'G17', 'warning', '可编辑中文中的直引号需按项目与引用约定确认', pair.text, undefined,
-          { title: '中文直引号待确认', reason: '可能是固定文本或机器字面量，不自动替换。', suggestion: chosenQuotes === 'preserve' ? '保持既有引文约定；先确认是否可编辑。' : quoteSuggestion });
+    if (chosenQuotes !== 'preserve') {
+      scan(original, wrongQuotes, (m) =>
+        add(original, m.index, 'G17', 'error', `与本次 ${chosenQuotes} 引号约定不同；固定引用或项目约定使用 --quotes 覆盖`, m[0], undefined,
+          { title: '引号与选定约定不一致', reason: '这是显式选择的排版约定，不是普遍语言错误。', suggestion: quoteSuggestion + '固定引文保持原样，可用 --quotes preserve 单独复核。' }),
+      );
+    }
+    const quoteSource = original.quotationText ?? original.text;
+    if (quoteSource.includes('"')) {
+      for (const pair of asciiQuotePairs(quoteSource)) {
+        if (HAS_CJK.test(pair.text)) {
+          add(original, pair.index, 'G17', 'warning', '可编辑中文中的直引号需按项目与引用约定确认', pair.text, undefined,
+            { title: '中文直引号待确认', reason: '可能是固定文本或机器字面量，不自动替换。', suggestion: chosenQuotes === 'preserve' ? '保持既有引文约定；先确认是否可编辑。' : quoteSuggestion });
+        }
       }
     }
-    scan(original, new RegExp(`[${CJK}][A-Za-z0-9]|[A-Za-z0-9][${CJK}]`, 'g'), (m) =>
+    scan(original, G19_RE, (m) =>
       add(segment, m.index, 'G19', 'warning', '中文与英文、数字之间宜空一格', m[0]),
     );
 
     let start = 0;
-    for (const part of original.text.split(/[。！？；|\n]/)) {
+    for (const part of original.text.split(SENTENCE_SPLIT_RE)) {
       const length = sentenceLength(part);
       if (length > MAX_SENTENCE) {
-        add(original, start, 'G12', 'warning', `这一句 ${length} 个字，宜不超过 ${MAX_SENTENCE} 个字；这不是截断上限`, part.trim().slice(0, 12) + '……');
+        add(original, start, 'G12', 'warning', `这一句 ${length} 个字，宜不超过 ${MAX_SENTENCE} 个字；这不是截断上限`, previewStart(part.trim(), 12) + '……');
       }
       start += part.length + 1;
     }
@@ -220,7 +332,8 @@ export function lintText(text, { path = 'stdin.md', profile, dictionary = loadDi
   const issues = lintSegments(segments, chosen, dictionary, { style, quotes, register: registerScope(chosen, path) }).map((issue) => ({
     ...issue, context: lines[issue.line - 1] ?? '',
   }));
-  return { profile: chosen, style, quotes: quoteStyle(style, quotes), issues,
+  return {
+    profile: chosen, style, quotes: quoteStyle(style, quotes), issues,
     extraction: { kind: isJsonFile(path) ? 'protected-json' : isCodeFile(path) ? 'code-strings' : 'markdown-visible', segments: segments.length, rendered: false },
   };
 }
