@@ -7,7 +7,7 @@ const mask = (s) => s.replace(/[^\r\n]/g, ' ');
 const INLINE_CODE_RE = /(`+)[\s\S]*?\1/g;
 const MD_IMAGE_BANG_RE = /!(?=\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\]))/g;
 const MD_LINK_TARGET_RE = /\]\([^)]*\)/g;
-const BARE_URL_RE = /https?:\/\/(?:[A-Za-z0-9._~:%+-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?(?:[/?#][^\s<>"'()[\]\u3000-\u303f\uff00-\uffef]*)?/g;
+const BARE_URL_RE = /https?:\/\/(?:[A-Za-z0-9._~:%+-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?(?:[/?#][^\s<>"'()[\]\u2000-\u206f\u3000-\u303f\uff00-\uffef]*)?/g;
 const INLINE_COMMENT_RE = /<!--.*?-->/g;
 const BRACE_VAR_RE = /\{[^{}]*\}/g;
 const PATH_LITERAL_RE = /(?<=^|[\s([（"'“‘「『：:,;、，；。])(?:\.{0,2}\/|~\/|\/)[A-Za-z0-9_\u4e00-\u9fff./%?=&#+\-]+/g;
@@ -17,16 +17,20 @@ const VOID_HTML_TAGS = new Set([
 ]);
 const RAW_HTML_TAGS = new Set(['script', 'style']);
 const TAG_ABORT_CHARS = ';),?+&|';
-const IDENT_BEFORE_LT = /[A-Za-z0-9_$)]/;
+const IDENT_BEFORE_LT = /[A-Za-z0-9_$)\]]/;
+const TS_DECL_BEFORE_LT_RE = /(?:^|[^\w$])(?:function(?:\s*\*)?(?:\s+[A-Za-z_$][\w$]*)?|class(?:\s+[A-Za-z_$][\w$]*)?|new)\s*$/;
 const TS_GENERIC_HEAD_RE = /^(?:const\s+)?[A-Za-z_$][\w$]*(?:\s+(?:extends|in)\b|\s*=|\s*,)/;
+const TS_SINGLE_GENERIC_RE = /^(?:const\s+)?[A-Za-z_$][\w$]*\s*>\s*\(/;
+const RAW_CLOSE_RE = /^<\/(script|style)\s*>/i;
 
 const HTML_TAGS_RE = /<[A-Za-z][\w:-]*(?:\s+[^\s<>"'=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"'=]+))?)*\s*\/?>/g;
 const HTML_ATTRS_RE = /(\s+[^\s<>"'=]+\s*=\s*)(["'])([\s\S]*?)\2/g;
-const HTML_ENTITY_RE = /^&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);/;
 
 const LIST_ITEM_RE = /^ {0,3}(?:[-+*]|\d+[.)])\s+/;
 const INDENTED_LIST_RE = /^(?: {4,}|\t+)(?:[-+*]|\d+[.)])\s+/;
 const ATX_HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
+const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/;
+const NON_HEADING_RULE_RE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|[=\-*_]+[ \t]*)$/;
 
 const protectLiterals = (text) => text
   .replace(INLINE_CODE_RE, mask)
@@ -76,41 +80,53 @@ export function segmentsFromMarkdown(text) {
   let inList = false;
   const headingStack = [];
   let headingTexts = null;
+  let pendingSetext = null;
+  const pushHeading = (level, headingText) => {
+    while (headingStack.length && headingStack.at(-1).level >= level) headingStack.pop();
+    headingStack.push({ level, text: headingText });
+    headingTexts = headingStack.map((item) => item.text);
+  };
   const rawLines = text.split(/\r?\n/);
   for (let i = 0; i < rawLines.length; i += 1) {
     const raw = rawLines[i];
     const trimmed = raw.trim();
-    if (i === 0 && trimmed === '---') { frontmatter = true; inList = false; continue; }
+    if (i === 0 && trimmed === '---') { frontmatter = true; inList = false; pendingSetext = null; continue; }
     if (frontmatter) { if (trimmed === '---' || trimmed === '...') frontmatter = false; continue; }
     if (fence) {
       const close = trimmed.match(/^(`+|~+)\s*$/);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
       continue;
     }
-    const open = trimmed.replace(/^(?:[-+*]|\d+[.)])\s+/, '').match(/^(?:(`{3,})[^`]*$|(~{3,}))/);
-    if (open) {
-      fence = open[1] ?? open[2];
-      inList = false;
-      continue;
-    }
 
     let lineSource = raw;
+    let closedCommentHere = false;
     if (inComment) {
       const end = lineSource.indexOf('-->');
       if (end === -1) continue;
       inComment = false;
+      closedCommentHere = true;
       lineSource = mask(lineSource.slice(0, end + 3)) + lineSource.slice(end + 3);
     }
+
+    const open = !closedCommentHere && trimmed.replace(/^(?:[-+*]|\d+[.)])\s+/, '').match(/^(?:(`{3,})[^`]*$|(~{3,}))/);
+    if (open) {
+      fence = open[1] ?? open[2];
+      inList = false;
+      pendingSetext = null;
+      continue;
+    }
+
     if (/^\s*<!--.*stc-disable-next-line.*-->\s*$/.test(lineSource)) {
       skipNext = true;
+      pendingSetext = null;
       continue;
     }
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
+    const skipped = skipNext;
+    if (skipNext) skipNext = false;
+
     if (lineSource.includes('✗')) {
       inList = false;
+      pendingSetext = null;
       continue;
     }
     if (lineSource.includes('<!--')) {
@@ -123,68 +139,261 @@ export function segmentsFromMarkdown(text) {
     }
     if (!lineSource.trim()) {
       inList = false;
+      pendingSetext = null;
       continue;
     }
-    if (/^\s*\[[^\]]+\]:\s*\S+/.test(lineSource)) {
+    if (!closedCommentHere && /^\s*\[[^\]]+\]:\s*\S+/.test(lineSource)) {
       inList = false;
+      pendingSetext = null;
       continue;
     }
-    if (/^\s*>/.test(lineSource)) {
+    if (!closedCommentHere && /^\s*>/.test(lineSource)) {
       inList = false;
+      pendingSetext = null;
       continue;
     }
-    if (/^\s*(?: {4}|\t)/.test(lineSource)) {
+    if (!closedCommentHere && /^\s*(?: {4}|\t)/.test(lineSource)) {
       if (!(inList && INDENTED_LIST_RE.test(lineSource))) {
         inList = false;
+        pendingSetext = null;
         continue;
       }
     } else {
-      inList = LIST_ITEM_RE.test(lineSource);
+      inList = !closedCommentHere && LIST_ITEM_RE.test(lineSource);
     }
 
-    const headingMatch = ATX_HEADING_RE.exec(lineSource);
+    if (!closedCommentHere && pendingSetext) {
+      const setextMatch = SETEXT_UNDERLINE_RE.exec(lineSource);
+      if (setextMatch) {
+        const level = setextMatch[1][0] === '=' ? 1 : 2;
+        pushHeading(level, pendingSetext.text);
+        if (pendingSetext.segIndex >= 0) segments[pendingSetext.segIndex].headings = headingTexts;
+        pendingSetext = null;
+        inList = false;
+        continue;
+      }
+    }
+
+    const headingMatch = !closedCommentHere ? ATX_HEADING_RE.exec(lineSource) : null;
     if (headingMatch) {
       const level = headingMatch[1].length;
       const headingText = (headingMatch[2] ?? '')
         .replace(INLINE_COMMENT_RE, '')
         .replace(/[ \t]+#+[ \t]*$/, '')
         .trim();
-      while (headingStack.length && headingStack.at(-1).level >= level) headingStack.pop();
-      headingStack.push({ level, text: headingText });
-      headingTexts = headingStack.map((item) => item.text);
+      pushHeading(level, headingText);
+      pendingSetext = null;
     }
 
-    const line = protectLiterals(lineSource);
-    if (CJK.test(line)) {
-      const segment = { line: i + 1, col: 1, text: line };
-      if (headingMatch) segment.markdownHeading = true;
-      if (headingTexts) segment.headings = headingTexts;
-      const qLine = quotationLines?.[i];
-      if (qLine !== undefined && qLine !== raw) {
-        let quotationText = '';
-        for (let col = 0; col < line.length; col += 1) {
-          quotationText += qLine[col] !== raw[col] ? ' ' : line[col];
+    let pushedIndex = -1;
+    if (!skipped) {
+      const line = protectLiterals(lineSource);
+      if (CJK.test(line)) {
+        const segment = { line: i + 1, col: 1, text: line };
+        if (headingMatch) segment.markdownHeading = true;
+        if (headingTexts) segment.headings = headingTexts;
+        const qLine = quotationLines?.[i];
+        if (qLine !== undefined && qLine !== raw) {
+          let quotationText = '';
+          for (let col = 0; col < line.length; col += 1) {
+            quotationText += qLine[col] !== raw[col] ? ' ' : line[col];
+          }
+          if (quotationText !== line) segment.quotationText = quotationText;
         }
-        if (quotationText !== line) segment.quotationText = quotationText;
+        pushedIndex = segments.length;
+        segments.push(segment);
       }
-      segments.push(segment);
+    }
+
+    if (!headingMatch) {
+      const candidate = !closedCommentHere && !inList && !NON_HEADING_RULE_RE.test(lineSource)
+        ? lineSource.replace(INLINE_COMMENT_RE, '').trim()
+        : '';
+      if (candidate && !candidate.startsWith('|') && !candidate.startsWith('<') && !/[。！？；]$/.test(candidate)) {
+        pendingSetext = { text: candidate, segIndex: pushedIndex };
+      } else {
+        pendingSetext = null;
+      }
     }
   }
   return segments;
 }
 
-/** Code files: keep string literals and JSX text that contain Chinese; skip comments. */
-export function segmentsFromCode(text) {
+function isTsGenericHead(text, pos) {
+  const ahead = text.slice(pos, pos + 80);
+  if (TS_GENERIC_HEAD_RE.test(ahead)) return true;
+  const single = TS_SINGLE_GENERIC_RE.exec(ahead);
+  if (!single) return false;
+  // Confirm balanced (...) followed by '=>' or TS return-type annotation (=>, ;, }) so <p>(说明)</p> stays JSX.
+  const parenStart = pos + single[0].length;
+  let k = parenStart;
+  const limit = Math.min(text.length, k + 512);
+  let parenDepth = 1;
+  while (k < limit && parenDepth > 0) {
+    const c = text[k];
+    if (c === "'" || c === '"' || c === '`') {
+      k += 1;
+      while (k < limit && text[k] !== c && text[k] !== '\n') {
+        if (text[k] === '\\') k += 1;
+        k += 1;
+      }
+      k += 1;
+      continue;
+    }
+    if (c === '(') {
+      parenDepth += 1;
+      if (parenDepth > 8) return false;
+    } else if (c === ')') {
+      parenDepth -= 1;
+    }
+    k += 1;
+  }
+  if (parenDepth !== 0) return false;
+  const paramsHaveCjk = CJK.test(text.slice(parenStart, k));
+  const wsLimit = Math.min(text.length, k + 40);
+  while (k < wsLimit && /\s/.test(text[k])) k += 1;
+  if (text[k] === '=' && text[k + 1] === '>') return true;
+  if (text[k] !== ':') return false;
+  k += 1;
+  const retLimit = Math.min(text.length, k + 512);
+  let angle = 0;
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  let retHasCjk = false;
+  while (k < retLimit) {
+    const c = text[k];
+    if (c === '/' && text[k + 1] === '/') {
+      while (k < retLimit && text[k] !== '\n') k += 1;
+      continue;
+    }
+    if (c === '/' && text[k + 1] === '*') {
+      k += 2;
+      while (k < retLimit && !(text[k] === '*' && text[k + 1] === '/')) k += 1;
+      k += 2;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      k += 1;
+      while (k < retLimit && text[k] !== c && text[k] !== '\n') {
+        if (text[k] === '\\') k += 1;
+        k += 1;
+      }
+      k += 1;
+      continue;
+    }
+    const atTop = angle === 0 && brace === 0 && paren === 0 && bracket === 0;
+    if (c === '=' && text[k + 1] === '>') {
+      if (atTop) return true;
+      k += 2;
+      continue;
+    }
+    if (atTop) {
+      if (c === '<' && text[k + 1] === '/') return false;
+      if (c === ';' || c === '}') return !paramsHaveCjk && !retHasCjk;
+    }
+    if (!retHasCjk && c >= '\u4e00' && c <= '\u9fff') retHasCjk = true;
+    if (c === '<') { angle += 1; if (angle > 12) return false; }
+    else if (c === '>' && angle > 0) angle -= 1;
+    else if (c === '{') { brace += 1; if (brace > 12) return false; }
+    else if (c === '}' && brace > 0) brace -= 1;
+    else if (c === '(') { paren += 1; if (paren > 12) return false; }
+    else if (c === ')' && paren > 0) paren -= 1;
+    else if (c === '[') { bracket += 1; if (bracket > 12) return false; }
+    else if (c === ']' && bracket > 0) bracket -= 1;
+    k += 1;
+  }
+  return false;
+}
+
+function skipTemplateExpr(text, startIndex, advance) {
+  let i = startIndex;
+  advance(text[i++]);
+  advance(text[i++]);
+  const stack = [{ type: 'expr', depth: 1 }];
+  while (i < text.length && stack.length > 0) {
+    const top = stack.at(-1);
+    const c = text[i];
+    const n = text[i + 1];
+    if (top.type === 'tmpl') {
+      if (c === '\\') {
+        advance(c);
+        advance(n ?? '');
+        i += n === undefined ? 1 : 2;
+        continue;
+      }
+      if (c === '$' && n === '{') {
+        advance(c);
+        advance(n);
+        i += 2;
+        stack.push({ type: 'expr', depth: 1 });
+        continue;
+      }
+      advance(c);
+      i += 1;
+      if (c === '`') stack.pop();
+      continue;
+    }
+    if (c === '/' && n === '/') {
+      while (i < text.length && text[i] !== '\n') { advance(text[i]); i += 1; }
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      advance(c);
+      advance(n);
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) { advance(text[i]); i += 1; }
+      if (i < text.length) {
+        advance(text[i++]);
+        if (i < text.length) advance(text[i++]);
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      advance(c);
+      i += 1;
+      while (i < text.length && text[i] !== q && text[i] !== '\n') {
+        if (text[i] === '\\') {
+          advance(text[i]);
+          advance(text[i + 1] ?? '');
+          i += text[i + 1] === undefined ? 1 : 2;
+          continue;
+        }
+        advance(text[i]);
+        i += 1;
+      }
+      if (i < text.length && text[i] === q) { advance(q); i += 1; }
+      continue;
+    }
+    if (c === '`') {
+      advance(c);
+      i += 1;
+      stack.push({ type: 'tmpl' });
+      continue;
+    }
+    if (c === '{') top.depth += 1;
+    else if (c === '}') {
+      top.depth -= 1;
+      if (top.depth === 0) stack.pop();
+    }
+    advance(c);
+    i += 1;
+  }
+  return i;
+}
+
+/** Code files: keep string literals and JSX/template text that contain Chinese; skip comments. */
+export function segmentsFromCode(text, { jsx = true, html = false } = {}) {
   const segments = [];
   let line = 1;
   let col = 1;
   let disabledLine = -1;
   let i = 0;
-  let braceDepth = 0;
-  let jsxDepth = 0;
-  const tagStack = [];
-
-  const inTag = () => tagStack.length > 0 && tagStack.at(-1).braceDepth === braceDepth;
+  let jsxElements = [];
+  let currentTag = null;
+  let rawTag = null;
+  const braceStack = [];
 
   const advance = (ch) => {
     if (ch === '\n') {
@@ -197,11 +406,147 @@ export function segmentsFromCode(text) {
   const push = (startLine, startCol, value) => {
     if (CJK.test(value) && startLine !== disabledLine) segments.push({ line: startLine, col: startCol, text: protectLiterals(value) });
   };
+  const skipHtmlComment = () => {
+    const end = text.indexOf('-->', i + 4);
+    const comment = text.slice(i, end === -1 ? text.length : end + 3);
+    if (comment.includes(DISABLE)) disabledLine = line + comment.split('\n').length;
+    for (let k = 0; k < comment.length; k += 1) advance(comment[k]);
+    i += comment.length;
+  };
+  const openTagAt = () => {
+    const prev = text[i - 1] ?? '';
+    const next = text[i + 1];
+    if (next === '>') {
+      currentTag = { closing: false, name: '', isLower: true, canTypeArg: false, typeArgDepth: 0 };
+    } else if (next === '/' && (text[i + 2] === '>' || /[A-Za-z]/.test(text[i + 2] ?? ''))) {
+      const rawName = text.slice(i + 2, i + 130).match(/^[A-Za-z][\w:.-]*/)?.[0] ?? '';
+      currentTag = { closing: true, name: rawName.toLowerCase(), isLower: rawName.length > 0 && rawName[0] >= 'a' && rawName[0] <= 'z', canTypeArg: false, typeArgDepth: 0 };
+    } else if (/[A-Za-z]/.test(next ?? '') && (jsxElements.length > 0 || !IDENT_BEFORE_LT.test(prev))) {
+      if (jsxElements.length > 0 || (!TS_DECL_BEFORE_LT_RE.test(text.slice(Math.max(0, i - 48), i)) && !isTsGenericHead(text, i + 1))) {
+        const rawName = text.slice(i + 1, i + 129).match(/^[A-Za-z][\w:.-]*/)?.[0] ?? '';
+        currentTag = { closing: false, name: rawName.toLowerCase(), isLower: rawName.length > 0 && rawName[0] >= 'a' && rawName[0] <= 'z', canTypeArg: true, typeArgDepth: 0 };
+      }
+    }
+  };
+  const scanString = (quote) => {
+    const startLine = line;
+    const startCol = col;
+    advance(quote);
+    i += 1;
+    let chunkStart = i;
+    let chunks = null;
+    while (i < text.length && text[i] !== quote) {
+      if (text[i] === '\\') {
+        if (!chunks) chunks = [];
+        if (i > chunkStart) chunks.push(text.slice(chunkStart, i));
+        const hasNext = i + 1 < text.length;
+        chunks.push(mask(text.slice(i, i + (hasNext ? 2 : 1))));
+        advance(text[i]);
+        if (hasNext) advance(text[i + 1]);
+        i += hasNext ? 2 : 1;
+        chunkStart = i;
+        continue;
+      }
+      if (quote === '`' && text[i] === '$' && text[i + 1] === '{') {
+        if (!chunks) chunks = [];
+        if (i > chunkStart) chunks.push(text.slice(chunkStart, i));
+        const exprStart = i;
+        i = skipTemplateExpr(text, i, advance);
+        chunks.push(mask(text.slice(exprStart, i)));
+        chunkStart = i;
+        continue;
+      }
+      if (quote !== '`' && text[i] === '\n') break;
+      advance(text[i]);
+      i += 1;
+    }
+    const value = chunks ? (i > chunkStart ? chunks.push(text.slice(chunkStart, i)) : null, chunks.join('')) : text.slice(chunkStart, i);
+    if (i < text.length && text[i] === quote) {
+      advance(quote);
+      i += 1;
+    }
+    push(startLine, startCol + 1, value);
+  };
 
   while (i < text.length) {
     const ch = text[i];
     const next = text[i + 1];
-    if (ch === '/' && next === '/') {
+
+    if (rawTag) {
+      if (ch === '<' && next === '/') {
+        const closeMatch = RAW_CLOSE_RE.exec(text.slice(i, i + 20));
+        if (closeMatch && closeMatch[1].toLowerCase() === rawTag) {
+          for (let k = 0; k < closeMatch[0].length; k += 1) advance(closeMatch[0][k]);
+          i += closeMatch[0].length;
+          rawTag = null;
+          continue;
+        }
+      }
+      if (rawTag === 'script' && ch === '/' && next === '/') {
+        const end = text.indexOf('\n', i);
+        const comment = text.slice(i, end === -1 ? text.length : end);
+        if (comment.includes(DISABLE)) disabledLine = line + 1;
+        col += comment.length;
+        i += comment.length;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        const end = text.indexOf('*/', i + 2);
+        const comment = text.slice(i, end === -1 ? text.length : end + 2);
+        if (comment.includes(DISABLE)) disabledLine = line + comment.split('\n').length;
+        for (let k = 0; k < comment.length; k += 1) advance(comment[k]);
+        i += comment.length;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || (rawTag === 'script' && ch === '`')) {
+        scanString(ch);
+        continue;
+      }
+      advance(ch);
+      i += 1;
+      continue;
+    }
+
+    if (jsx && jsxElements.length > 0 && !currentTag) {
+      if (ch === '<') {
+        if (text.startsWith('<!--', i)) {
+          skipHtmlComment();
+          continue;
+        }
+        openTagAt();
+        advance(ch);
+        i += 1;
+        continue;
+      }
+      if (ch === '{') {
+        braceStack.push({ savedElements: jsxElements, savedTag: null });
+        jsxElements = [];
+        advance(ch);
+        i += 1;
+        continue;
+      }
+      if (ch === '}') {
+        if (braceStack.length > 0) {
+          const frame = braceStack.pop();
+          jsxElements = frame.savedElements;
+          currentTag = frame.savedTag;
+        }
+        advance(ch);
+        i += 1;
+        continue;
+      }
+      const startLine = line;
+      const startCol = col;
+      const textStart = i;
+      while (i < text.length && text[i] !== '<' && text[i] !== '{' && text[i] !== '}') {
+        advance(text[i]);
+        i += 1;
+      }
+      push(startLine, startCol, text.slice(textStart, i));
+      continue;
+    }
+
+    if (ch === '/' && next === '/' && !(currentTag && text[i - 1] === ':')) {
       const end = text.indexOf('\n', i);
       const comment = text.slice(i, end === -1 ? text.length : end);
       if (comment.includes(DISABLE)) disabledLine = line + 1;
@@ -217,134 +562,105 @@ export function segmentsFromCode(text) {
       i += comment.length;
       continue;
     }
-    if (ch === '<' && text.startsWith('<!--', i)) {
-      const end = text.indexOf('-->', i + 4);
-      const comment = text.slice(i, end === -1 ? text.length : end + 3);
-      if (comment.includes(DISABLE)) disabledLine = line + comment.split('\n').length;
-      for (let k = 0; k < comment.length; k += 1) advance(comment[k]);
-      i += comment.length;
+    if (jsx && !currentTag && ch === '<' && text.startsWith('<!--', i)) {
+      skipHtmlComment();
       continue;
     }
     if (ch === "'" || ch === '"' || ch === '`') {
-      const startLine = line;
-      const startCol = col;
-      advance(ch);
-      i += 1;
-      let chunkStart = i;
-      let chunks = null;
-      while (i < text.length && text[i] !== ch) {
-        if (text[i] === '\\') {
-          if (!chunks) chunks = [];
-          if (i > chunkStart) chunks.push(text.slice(chunkStart, i));
-          chunks.push(mask(text.slice(i, i + 2)));
-          advance(text[i]);
-          advance(text[i + 1] ?? '');
-          i += 2;
-          chunkStart = i;
-          continue;
-        }
-        if (ch === '`' && text[i] === '$' && text[i + 1] === '{') {
-          if (!chunks) chunks = [];
-          if (i > chunkStart) chunks.push(text.slice(chunkStart, i));
-          const start = i;
-          advance(text[i++]);
-          advance(text[i++]);
-          let depth = 1;
-          while (i < text.length) {
-            if (text[i] === '{') depth += 1;
-            if (text[i] === '}') depth -= 1;
-            advance(text[i]);
-            i += 1;
-            if (depth === 0) break;
-          }
-          chunks.push(mask(text.slice(start, i)));
-          chunkStart = i;
-          continue;
-        }
-        if (ch !== '`' && text[i] === '\n') break;
-        advance(text[i]);
-        i += 1;
-      }
-      const value = chunks ? (i > chunkStart ? chunks.push(text.slice(chunkStart, i)) : null, chunks.join('')) : text.slice(chunkStart, i);
-      if (i < text.length && text[i] === ch) {
-        advance(ch);
-        i += 1;
-      }
-      push(startLine, startCol + 1, value);
+      scanString(ch);
       continue;
     }
     if (ch === '{') {
-      braceDepth += 1;
+      braceStack.push({ savedElements: jsxElements, savedTag: currentTag });
+      jsxElements = [];
+      currentTag = null;
       advance(ch);
       i += 1;
       continue;
     }
     if (ch === '}') {
-      while (tagStack.length && tagStack.at(-1).braceDepth === braceDepth) tagStack.pop();
-      if (braceDepth > 0) braceDepth -= 1;
-      advance(ch);
-      i += 1;
-      continue;
-    }
-    if (ch === '<' && !inTag()) {
-      const prev = text[i - 1] ?? '';
-      if (next === '>') {
-        tagStack.push({ braceDepth, closing: false, name: '' });
-      } else if (next === '/' && (text[i + 2] === '>' || /[A-Za-z]/.test(text[i + 2] ?? ''))) {
-        const nameMatch = text.slice(i + 2, i + 40).match(/^[A-Za-z][\w:.-]*/);
-        tagStack.push({ braceDepth, closing: true, name: (nameMatch?.[0] ?? '').toLowerCase() });
-      } else if (/[A-Za-z]/.test(next ?? '') && !IDENT_BEFORE_LT.test(prev)) {
-        const ahead = text.slice(i + 1, i + 80);
-        if (!TS_GENERIC_HEAD_RE.test(ahead)) {
-          const nameMatch = ahead.match(/^[A-Za-z][\w:.-]*/);
-          tagStack.push({ braceDepth, closing: false, name: (nameMatch?.[0] ?? '').toLowerCase() });
-        }
+      currentTag = null;
+      const frame = braceStack.pop();
+      if (frame) {
+        jsxElements = frame.savedElements;
+        currentTag = frame.savedTag;
+      } else {
+        jsxElements = [];
       }
       advance(ch);
       i += 1;
       continue;
     }
-    if (inTag()) {
-      if (ch === '>') {
-        const tag = tagStack.pop();
-        const selfClosing = !tag.closing && text[i - 1] === '/';
-        let canScanJsxText = false;
-        if (RAW_HTML_TAGS.has(tag.name)) {
-          canScanJsxText = false;
-        } else if (tag.closing) {
-          if (jsxDepth > 0) jsxDepth -= 1;
-          canScanJsxText = jsxDepth > 0;
-        } else if (!selfClosing) {
-          if (!VOID_HTML_TAGS.has(tag.name)) jsxDepth += 1;
-          canScanJsxText = !VOID_HTML_TAGS.has(tag.name) || jsxDepth > 0;
+    if (jsx && ch === '<' && !currentTag) {
+      openTagAt();
+      advance(ch);
+      i += 1;
+      continue;
+    }
+    if (currentTag) {
+      if (!currentTag.closing && ch === '<') {
+        if (currentTag.canTypeArg || currentTag.typeArgDepth > 0) {
+          currentTag.typeArgDepth += 1;
+          currentTag.canTypeArg = false;
+          advance(ch);
+          i += 1;
+          continue;
         }
-        if (canScanJsxText) {
-          const startLine = line;
-          const startCol = col + 1;
-          let j = i + 1;
-          while (j < text.length) {
-            const c = text[j];
-            if (c === '&') {
-              const ent = HTML_ENTITY_RE.exec(text.slice(j, j + 40));
-              if (ent) { j += ent[0].length; continue; }
+        // Unquoted, unbraced '<' after attributes signals an unclosed tag; recover by starting fresh.
+        currentTag = null;
+        openTagAt();
+        advance(ch);
+        i += 1;
+        continue;
+      }
+      if (currentTag.typeArgDepth > 0) {
+        if (ch === '=' && next === '>') {
+          advance(ch);
+          advance(next);
+          i += 2;
+          continue;
+        }
+        if (ch === '>') {
+          currentTag.typeArgDepth -= 1;
+          advance(ch);
+          i += 1;
+          continue;
+        }
+        if (ch === ';') {
+          currentTag = null;
+        }
+        advance(ch);
+        i += 1;
+        continue;
+      }
+      if (currentTag.canTypeArg && !/[A-Za-z0-9_:.-]/.test(ch)) {
+        currentTag.canTypeArg = false;
+      }
+      if (ch === '>') {
+        const tag = currentTag;
+        currentTag = null;
+        const selfClosing = !tag.closing && text[i - 1] === '/';
+        const htmlElement = tag.isLower || html;
+        if (!tag.closing && !selfClosing && htmlElement && RAW_HTML_TAGS.has(tag.name)) {
+          rawTag = tag.name;
+        } else if (tag.closing) {
+          if (jsxElements.length > 0) {
+            const floor = Math.max(0, jsxElements.length - 16);
+            let matchIdx = -1;
+            for (let k = jsxElements.length - 1; k >= floor; k -= 1) {
+              if (jsxElements[k] === tag.name) { matchIdx = k; break; }
             }
-            if (c === '<' || c === '{' || c === '}' || c === ';') break;
-            j += 1;
+            if (matchIdx !== -1) jsxElements.length = matchIdx;
           }
-          const value = text.slice(i + 1, j);
-          if (CJK.test(value) && text[j] === '<') {
-            push(startLine, startCol, value);
-            for (let k = i; k < j; k += 1) advance(text[k]);
-            i = j;
-            continue;
-          }
+        } else if (!selfClosing && !(htmlElement && VOID_HTML_TAGS.has(tag.name))) {
+          jsxElements.push(tag.name);
         }
         advance(ch);
         i += 1;
         continue;
       }
       if (TAG_ABORT_CHARS.includes(ch)) {
-        tagStack.pop();
+        currentTag = null;
       }
     }
     advance(ch);
@@ -411,8 +727,30 @@ export function asciiQuotePairs(source) {
   return result;
 }
 
+export function maskChineseAsciiQuotes(text) {
+  if (!text.includes('"')) return text;
+  const pairs = asciiQuotePairs(text);
+  let out = '';
+  let last = 0;
+  for (const pair of pairs) {
+    if (CJK.test(pair.text)) {
+      out += text.slice(last, pair.index) + mask(pair.text);
+      last = pair.index + pair.text.length;
+    }
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 export function isJsonFile(path) {
   return /\.json$/i.test(path);
+}
+
+export function isJsxFile(path) {
+  return /\.(tsx|jsx|vue|svelte|astro|html?)$/i.test(path);
+}
+
+export function isHtmlFile(path) {
+  return /\.html?$/i.test(path);
 }
 
 export function isCodeFile(path) {

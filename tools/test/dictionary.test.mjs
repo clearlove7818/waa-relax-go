@@ -158,7 +158,13 @@ test('YAML parser validates all 4 dictionaries, self-consistency of 51 avoid + 1
   for (const header of ['|-', '|+', '>-', '>+', '|2', '>2', '|-2', '|+2', '|2-', '>2+']) {
     assert.throws(() => parseSimpleYamlList(`- word: ${header}\n  multiline\n`, 'scalar.yaml'), /scalar\.yaml:1.*不支持多行标量/, header);
     assert.throws(() => parseSimpleYamlList(`- word: 测试\n  why: ${header}\n`, 'scalar2.yaml'), /scalar2\.yaml:2.*不支持多行标量/, header);
+    assert.throws(() => parseSimpleYamlList(`- word: 测试\n  examples:\n    - before: ${header}\n      after: 正常\n`, 'scalar3.yaml'), /scalar3\.yaml:3.*不支持多行标量/, header);
+    assert.throws(() => parseSimpleYamlList(`- word: 测试\n  examples:\n    - before: 正常\n      after: ${header}\n`, 'scalar4.yaml'), /scalar4\.yaml:4.*不支持多行标量/, header);
+    assert.throws(() => parseSimpleYamlList(`- word: 测试\n  not_same_as:\n    近义: ${header}\n`, 'scalar5.yaml'), /scalar5\.yaml:3.*不支持多行标量/, header);
   }
+  assert.throws(() => parseSimpleYamlList('- word: 测试\n  examples:\n    - before: |\n      after: >\n', 'scalar6.yaml'), /scalar6\.yaml:3.*不支持多行标量/);
+  assert.throws(() => parseSimpleYamlList('- word: 测试\n  examples:\n    - before: 正常\n      after: >\n', 'scalar7.yaml'), /scalar7\.yaml:4.*不支持多行标量/);
+  assert.throws(() => parseSimpleYamlList('- word: 测试\n  not_same_as:\n    近义: |\n', 'scalar8.yaml'), /scalar8\.yaml:3.*不支持多行标量/);
   assert.throws(() => parseSimpleYamlList('- word: x\n  profiles: [a, b\n', 'bad5.yaml'), /bad5\.yaml:2/);
   assert.throws(() => parseSimpleYamlList('  orphan: value\n', 'bad6.yaml'), /bad6\.yaml:1/);
 });

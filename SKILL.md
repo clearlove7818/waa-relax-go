@@ -1,6 +1,6 @@
 ---
 name: waa-relax-go
-description: 中文表达与低负担交互：中文写作、改写、润色、摘要、校对、审阅、统一术语、整理任务回执、拆解可执行步骤与低负担状态恢复；用户说“说清楚一点”“别绕，直接说重点”“拆成我能照做的步骤”“别让我记前文”，或点名 waa-relax-go、relax go 时使用。只调整表达与交互，不改代码、命令等机器字面量。
+description: 中文表达与低负担交互：中文写作、改写、润色、摘要、校对、审阅、统一术语、整理任务回执、拆解可执行步骤与低负担状态恢复；用户说“说清楚一点”“别绕，直接说重点”“拆成我能照做的步骤”“别让我记前文”，或点名 waa-relax-go、relax go 时使用。日常文本任务只调表达与交互，不改代码、命令等机器字面量；上游 STC / i-have-adhd / tech-doc-style-chinese 有更新或升级本技能时按 UPGRADE.md 只读评估出方案。
 ---
 
 # waa-relax-go
@@ -24,18 +24,18 @@ description: 中文表达与低负担交互：中文写作、改写、润色、�
 | --- | --- |
 | 写、改、摘、校、审、统一术语 | [流程](references/editing-workflow.md)、[通用 G1–G23](rules/for-all.md)；纯校对（错字、标点、留白、大小写、术语一致）不读词表，其余读 [avoid](dictionary/avoid.yaml) 并选下方场景 |
 | 报告、方案、手册、纪要、注释、提交、PR、日志 | [文档 D1–D8](rules/for-document.md)、[register](dictionary/register.yaml)（涉动作词或风险再读 [recommended](dictionary/recommended.yaml)） |
-| 按钮、提示、报错、通知、空状态；官网、方案、分享页 | [界面 W1–W9](rules/for-web-dev.md)、recommended；仅纯短微文案起草免读上行与 register，对客页、改审校与长文兼读上行与 register；长论证用文档 |
+| 按钮、提示、报错、通知、空状态；官网、方案、分享页 | [界面 W1–W9](rules/for-web-dev.md)、recommended；仅纯短微文案起草免读 editing-workflow、for-all、avoid 与 register；对客页、改审校与长文兼读首行三文件与 register；长论证用文档 |
 | 新写或获准修改的中文 Agent 指令 | [指令 I1–I8](rules/for-instruction-writing.md) |
 | 任务回执、状态交接、审阅对话 | [对话 C1–C10](rules/for-chat.md) |
 | 多步指导、复杂解释、中断恢复、失败处理、用户依赖 | [交互](references/interaction.md) |
 | 技术文档、产品介绍、API、操作排查手册、技术界面（含技术校对） | [tech-doc 协作](references/tech-doc-compatibility.md) 与独立 `tech-doc-style-chinese` |
 | 指定规则或完整审计 | 指定读对应条；完整审计读 58 规则、4 份运行参考与 4 份词表 YAML（含[术语模板](dictionary/terms.example.yaml)），逐项记结果与不适用项 |
-| 上游更新或维护升级本技能（STC、i-have-adhd、tech-doc 或新案例） | 仅读[升级协议](UPGRADE.md)，免读上方日常规则词表；只读评估出方案并暂停等拍板，未授权不改仓 |
+| 上游更新或维护升级本技能（STC、i-have-adhd、tech-doc-style-chinese 或新案例） | 仅读[升级协议](UPGRADE.md)，免读上方日常规则词表；只读评估出方案并暂停等拍板，未授权不改仓 |
 
 项目专名照用户术语表，术语模板仅用于请求模板或完整审计。获终端授权的已有材料审阅改写，可先跑检查器筛词代替读 `avoid` 与 `register`；普通对话、纯起草、无终端授权、完整审计及未加 `--profile for-document` 的 `.tsx` 或 `.vue` 对客长正文不得省读。
 
 3. **按模式交付**：润色保全文、摘要按授权、校对守范围、审阅可无必改；多步编号，概念不造步骤；已授权委派才传要求，汇总去重并留失败、阻塞与证据。
-4. **定稿复核**：改后重查交付项、语义归属、语体与留句；编辑过[语义核对](references/editing-workflow.md#semantic-check)，交互过[发出前检查](references/interaction.md#pre-send)，充分即交不自证。
+4. **定稿复核**：改后重查交付项、语义归属、语体与留句；编辑过[语义核对](references/editing-workflow.md#semantic-check)（纯短微文案起草免读流程，按核心原则与 W1–W9 复核）；交互过[发出前检查](references/interaction.md#pre-send)，充分即交不自证。
 
 ## <a id="全局硬边界"></a>全局硬边界
 

@@ -193,6 +193,7 @@ test('HISTORY_CORE flags narrow provenance tripwires as non-blocking G20 warning
     assert.equal(issuesFor(inst, 'G20').filter((i) => i.kind === 'history').length, 1, text);
     for (const profile of ['for-document', 'for-chat', 'for-web-dev']) {
       const other = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(other.files[0].extraction.segments >= 1, `${profile}: ${text}`);
       assert.equal(issuesFor(other, 'G20').filter((i) => i.kind === 'history').length, 0, `${profile}: ${text}`);
     }
   }
@@ -217,7 +218,7 @@ test('HISTORY_CORE locks the 85/15 boundary against broad business, SOP, pointer
     '升级脚本会将原先配置改为新格式。\n',
     '如果旧版插件导致启动失败，请改为安装新版插件。\n',
     '系统会自动将旧版回调地址换为 HTTPS。\n',
-    '以前置条件满足为前提执行下一步。\n',
+    '以前置条件满足为前提，现改为异步执行。\n',
     // Natural narrative evolution intentionally left to the 85% rule layer (C6):
     '之前用轮询太耗流量，后来改成了 WebSocket。\n',
     '为了解决之前的并发冲突问题，这里改用了乐观锁。\n',
@@ -225,6 +226,7 @@ test('HISTORY_CORE locks the 85/15 boundary against broad business, SOP, pointer
   for (const profile of ['for-document', 'for-instruction-writing']) {
     for (const text of safe) {
       const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
       const hist = issuesFor(r, 'G20').filter((i) => i.kind === 'history');
       assert.deepEqual(hist, [], `${profile}: ${text}`);
     }
@@ -303,4 +305,426 @@ test('HISTORY_CORE keeps 7-tuple fingerprint compatibility and deterministic dat
   assert.equal(kept.antiEcho.pending.length, 0);
   assert.equal(kept.antiEcho.accepted.length, 1);
   assert.equal(kept.antiEcho.accepted[0].kind, 'history');
+});
+
+test('HISTORY_CORE enforces Chinese word boundaries, deadline/future SOP guards, explicit pointers and exact bold/comma offsets (F1)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    // 定下 left/right compound boundaries:
+    '评审会后确定下一步测试范围。\n',
+    '评审会后确定下周发布计划。\n',
+    '2026-03-02 指定下线旧接口。\n',
+    '2026-03-02 设定下限为 10。\n',
+    '评审会确定下游依赖范围。\n',
+    '安全评审规定下列字段脱敏。\n',
+    '2026-03-02 约定下次复盘。\n',
+    '2026-03-02 商定下月排期。\n',
+    '2026-03-02 决定下阶段目标。\n',
+    '2026-03-02 核定下载配额。\n',
+    // Future SOP & deadlines:
+    '产品讨论结束后由负责人拍板。\n',
+    '评审会结束后再拍板。\n',
+    '每周五例会前必须敲定下周排期。\n',
+    '2026-04-30 前须敲定交付清单。\n',
+    '计划于 2026-04-30 评审会敲定方案。\n',
+    '预计下周例会拍板。\n',
+    '拟于 2026-04-30 敲定清单。\n',
+    '准备在讨论会上敲定范围。\n',
+    '将于 2026-04-30 敲定排期。\n',
+    '须于 2026-04-30 敲定排期。\n',
+    // 现 & 以前 compound boundaries:
+    '如果旧版接口出现改为 404 的报错，请检查路由。\n',
+    '旧版服务发现改由新网关转发时请排查。\n',
+    '上一版实现换为异步队列后需验证。\n',
+    '服务默认以前端参数为准，发现改为后端校验时报错。\n',
+    '以前者为准，现改为新流程。\n',
+    '以前台样式为准，现改为暗色主题。\n',
+    '以前提条件为准，现改为同步执行。\n',
+    '以前景规划为准，现改为分期交付。\n',
+    '以前辈经验为准，现改为自动测试。\n',
+    '以前驱节点为准，现改为并行调度。\n',
+    '以前缀匹配为准，现改为精确匹配。\n',
+    '以前述方案为准，现改为增量发布。\n',
+    '以前文约定为准，现改为统一模板。\n',
+    '旧版模块复现改为同步调用时失败。\n',
+    '指令模板字段起因是默认值。\n',
+    // Explicit cross-reference pointers (including G19 spaces before ASCII targets):
+    '版本沿革：见 CHANGELOG.md。\n',
+    '版本沿革：见 [变更记录](CHANGELOG.md)。\n',
+    '版本沿革：参考文档《迁移指南》。\n',
+    '版本沿革：已迁至变更日志。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+
+  // Common words containing 见/参考 never bypass G20, __bold__ matches, and col/match never drift left:
+  const mustCatch = [
+    ['历史背景：因常见并发问题才改写此模块。\n', 'for-document', 1, '历史背景：因常见并发问题才改写此模块。'],
+    ['起因：上线前未见报错，发布后才暴露。\n', 'for-instruction-writing', 1, '起因：上线前未见报错，发布后才暴露。'],
+    ['起因：上线前未见日志，发布后才暴露。\n', 'for-instruction-writing', 1, '起因：上线前未见日志，发布后才暴露。'],
+    ['历史背景：团队意见分歧较大，最终采用方案 B。\n', 'for-document', 1, '历史背景：团队意见分歧较大，最终采用方案 B。'],
+    ['历史背景：早期版本性能可见瓶颈。\n', 'for-document', 1, '历史背景：早期版本性能可见瓶颈。'],
+    ['历史背景：参考其他团队经验后调整。\n', 'for-document', 1, '历史背景：参考其他团队经验后调整。'],
+    ['__版本沿革__：最初使用轮询。\n', 'for-document', 3, '版本沿革__：最初使用轮询。'],
+    ['__起因__：周一没人看周报。\n', 'for-instruction-writing', 3, '起因__：周一没人看周报。'],
+    ['**起因**：周一没人看周报。\n', 'for-instruction-writing', 3, '起因**：周一没人看周报。'],
+    ['补充，版本沿革：最初使用轮询。\n', 'for-document', 4, '版本沿革：最初使用轮询。'],
+    ['2026-03-02 评审会定下改为周五发。\n', 'for-document', 1, '2026-03-02 评审会定下'],
+    ['以前用轮询，现改为长连接。\n', 'for-document', 1, '以前用轮询，现改为'],
+  ];
+  for (const [text, profile, expectedCol, expectedMatch] of mustCatch) {
+    const r = report(w.run(['--json', '--profile', profile], text), 0);
+    const hist = issuesFor(r, 'G20').filter((i) => i.kind === 'history');
+    assert.equal(hist.length, 1, text);
+    assert.equal(hist[0].col, expectedCol, text);
+    assert.equal(hist[0].match, expectedMatch, text);
+  }
+});
+
+test('Markdown comments, Setext headings, disable-next-line headings, record heading scope and nested record dirs stay accurate (F4)', (t) => {
+  const w = workspace(t);
+
+  // Fence marker inside HTML comment must not swallow the rest of the file:
+  const commentFence = report(w.run(['--json'], '<!--\n```\n-->\n## 正文\n\n进行检查。\n'), 0);
+  assert.equal(commentFence.files[0].extraction.segments, 2);
+  assert.deepEqual(issuesFor(commentFence, 'G4').map((i) => i.line), [6]);
+
+  // Comment-closing line "-->## Changelog" is not a real ATX heading:
+  const fakeHeading = report(w.run(['--json'], '<!--\n注释\n-->## Changelog\n\n原方案采用轮询，现改为长连接。\n'), 0);
+  assert.deepEqual(issuesFor(fakeHeading, 'G20').filter((i) => i.kind === 'history').map((i) => i.line), [5]);
+
+  // stc-disable-next-line skips linting the heading itself while still updating headingStack:
+  const skipHeading = report(w.run(['--json'], [
+    '## 变更记录',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+    '<!-- stc-disable-next-line -->',
+    '## API接口使用',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+  ].join('\n')), 0);
+  assert.deepEqual(issuesFor(skipHeading, 'G20').filter((i) => i.kind === 'history').map((i) => i.line), [8]);
+  assert.equal(issuesFor(skipHeading, 'G19').length, 0);
+
+  // Setext headings push/pop headingStack; bare horizontal rule does not reset a record section:
+  const setextDoc = report(w.run(['--json'], [
+    '变更记录',
+    '--------',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+    '---',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+    'Usage',
+    '=====',
+    '',
+    '原方案采用轮询，现改为长连接。',
+    '',
+  ].join('\n')), 0);
+  assert.deepEqual(issuesFor(setextDoc, 'G20').filter((i) => i.kind === 'history').map((i) => i.line), [13]);
+
+  // Tightened RECORD_HEADING_RE exempts true record sections and does not suppress normal doc sections:
+  for (const heading of [
+    '事故复盘', '复盘', '会议纪要', '纪要', '历史沿革', '架构决策', '决策记录',
+    'ADR-001', 'History', 'Postmortem', 'Decisions', 'Migration Log', 'Migration Notes',
+  ]) {
+    const r = report(w.run(['--json'], `## ${heading}\n\n原方案采用轮询，现改为长连接。\n`), 0);
+    assert.ok(r.files[0].extraction.segments >= 1, heading);
+    assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], heading);
+  }
+  for (const heading of [
+    '说明', '参数说明', '版本说明', 'Database Migration Rules',
+    'Immigration Policy', '变更记录表设计', '如何自动更新说明文档', '复盘方法',
+  ]) {
+    const r = report(w.run(['--json'], `## ${heading}\n\n原方案采用轮询，现改为长连接。\n`), 0);
+    assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, heading);
+  }
+
+  // Nested record directories:
+  for (const path of ['docs/adr/2026/001.md', 'logs/2026/03/01.md', 'a/b/adrs/001.md', 'team/daily_log/2026/03.md']) {
+    assert.equal(isRecordFile(path), true, path);
+  }
+  assert.equal(isRecordFile('docs/adr/README.md'), false);
+});
+
+test('--no-warnings --anti-echo --review-decisions suppresses already-kept items while keeping pending items visible (F9)', (t) => {
+  const w = workspace(t);
+  const twoLines = '报价 100 元（不含税）。\n周报周五发（产品负责人 2026-03-02 拍板）。\n';
+  w.write('doc.md', twoLines);
+  const initial = report(w.run(['--json', '--anti-echo', 'doc.md']), 1);
+  assert.equal(initial.antiEcho.pending.length, 2);
+
+  // Accept only the first item: --no-warnings --anti-echo shows ONLY the second (pending) item.
+  const firstId = initial.antiEcho.pending[0].id;
+  const secondId = initial.antiEcho.pending[1].id;
+  w.write('review.json', JSON.stringify({
+    version: 1,
+    decisions: [{ id: firstId, decision: 'keep', reason }],
+  }));
+  const partial = report(w.run(['--json', '--no-warnings', '--anti-echo', '--review-decisions', 'review.json', 'doc.md']), 1);
+  assert.equal(partial.antiEcho.pending.length, 1);
+  assert.equal(partial.antiEcho.accepted.length, 1);
+  assert.deepEqual(issuesFor(partial, 'G20').map((i) => i.line), [2]);
+
+  // Accept both items: pending === 0 -> --no-warnings hides all kept items in both JSON and text output.
+  w.write('review.json', JSON.stringify({
+    version: 1,
+    decisions: [
+      { id: firstId, decision: 'keep', reason },
+      { id: secondId, decision: 'keep', reason: '按用户要求临时保留拍板记录。' },
+    ],
+  }));
+  const allKeptJson = report(w.run(['--json', '--no-warnings', '--anti-echo', '--review-decisions', 'review.json', 'doc.md']), 0);
+  assert.equal(allKeptJson.antiEcho.pending.length, 0);
+  assert.equal(allKeptJson.antiEcho.accepted.length, 2);
+  assert.equal(allKeptJson.files[0].issues.length, 0);
+
+  const allKeptText = w.run(['--no-warnings', '--anti-echo', '--review-decisions', 'review.json', 'doc.md']);
+  assert.equal(allKeptText.status, 0);
+  assert.match(allKeptText.stdout, /本次只展示需修改项与待复核的 Anti-Echo 项。/);
+  assert.match(allKeptText.stdout, /当前筛选条件下没有待展示的问题。/);
+  assert.doesNotMatch(allKeptText.stdout, /第 1 行|第 2 行/);
+});
+
+test('HISTORY_CORE blocks approval gates, SOP deadlines, X定/下Y/提现 compounds and isolates sentence-scoped pointers (N1)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    // Approval gates, SOP deadlines, conditional/negated/question phrasing:
+    '未经架构评审拍板不得上线。\n',
+    '重大改动须经安全评审敲定后再发布。\n',
+    '需求变更必须通过产品讨论拍板。\n',
+    '重大变更需要架构评审敲定。\n',
+    '重大事项由架构评审拍板。\n',
+    '待架构评审拍板后再推进。\n',
+    '这次架构评审能拍板吗？\n',
+    '截止 2026-04-30 必须敲定交付清单。\n',
+    '请在 2026-04-30 之前把交付清单敲定。\n',
+    '2026-04-30 前尚未敲定则顺延一周。\n',
+    '如果例会尚未敲定方案，先冻结发布。\n',
+    '提交安全评审并敲定修复窗口后方可合入。\n',
+    // Expanded X定 / 下Y compounds:
+    '评审会制定下半年的交付目标。\n',
+    '例会制定下午的压测安排。\n',
+    '2026-03-02 制定下发安全规范。\n',
+    '评审会要求接口契约固定下来后再联调。\n',
+    '评审会后如果系统稳定下来就可以切流。\n',
+    '安全评审划定下属模块边界。\n',
+    '2026-03-02 界定下级权限范围。\n',
+    '2026-03-02 绑定下方配置项。\n',
+    // Conditional/imperative/negated Pattern 3/4 & 提现/返现/兑现:
+    '如果原方案超时，请改为异步处理。\n',
+    '若发现原方案不满足要求，建议改为分批执行。\n',
+    '原方案不会改为异步执行。\n',
+    '如果旧版商户提现改为 T+1，请更新风控阈值。\n',
+    '当旧版活动返现改为积分时，同步提示用户。\n',
+    '旧版券兑现改为次日到账。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+
+  // Must still catch true provenance (including 没见/不见, trailing-sentence pointer, 当时定下来的方案, 定下方案):
+  const mustCatch = [
+    ['起因：上线前没见日志报错，发布后才暴露。\n', 'for-instruction-writing'],
+    ['起因：上线前不见记录异常，发布后才暴露。\n', 'for-instruction-writing'],
+    ['版本沿革：最初用轮询，后来改用长连接。详细配置参考文档《配置手册》。\n', 'for-document'],
+    ['版本沿革：最初用轮询；详细配置参考文档《配置手册》。\n', 'for-document'],
+    ['2026-03-02 评审会当时定下来的方案。\n', 'for-document'],
+    ['2026-03-02 评审会定下方案。\n', 'for-document'],
+    ['需求评审会敲定采用单表方案。\n', 'for-document'],
+    ['应用架构评审会拍板采用 Go。\n', 'for-document'],
+    ['2026-03-02 评审会拍板：未登录不得访问。\n', 'for-document'],
+    ['当时原方案太慢，后来改成异步。\n', 'for-document'],
+  ];
+  for (const [text, profile] of mustCatch) {
+    const r = report(w.run(['--json', '--profile', profile], text), 0);
+    assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+  }
+});
+
+test('HISTORY_CORE structurally filters directive/runtime changes, pre-event/periodic/responsibility SOPs and preserves 前端/未登录/屡见/定下 recall (R2-1)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    // Pattern 3/4 directive, prohibition, question and runtime behavior:
+    '请将原方案中的同步任务改为异步队列。\n',
+    '请把原方案中的同步调用改为异步。\n',
+    '建议将原方案的轮询方式改为长连接。\n',
+    '升级时需要将原方案改为异步处理。\n',
+    '不要把原方案改为同步阻塞调用。\n',
+    '禁止将原方案中的权限校验改为前端判断。\n',
+    '切勿把原方案的鉴权逻辑改为前端校验。\n',
+    '如需降级，可将原方案改为本地缓存。\n',
+    '是否需要将原方案改为分批执行？\n',
+    '原方案在并发超限时自动改为降级模式。\n',
+    '原方案支持按配置改为异步执行。\n',
+    '请将旧版接口现在改为新版路径。\n',
+    // Pattern 2 pre-event, periodic, responsibility and milestone SOPs:
+    '上线前安全评审会拍板是否放行。\n',
+    '发版前架构评审会敲定回滚方案。\n',
+    '变更发布前安全评审拍板。\n',
+    '每周一上午，例会敲定本周上线清单。\n',
+    '每轮迭代结束后例会敲定下轮目标。\n',
+    '发布前须经评审，并在例会上敲定回滚方案。\n',
+    '重大架构变更，架构评审会负责拍板。\n',
+    '遇到高风险改动，安全评审有权拍板中止发布。\n',
+    '里程碑：2026-06-01 敲定核心接口，2026-06-15 完成联调。\n',
+    // Morpheme collisions resolved structurally:
+    '例会排定下期迭代范围。\n',
+    '2026-03-02 初定下版发布窗口。\n',
+    '架构评审厘定下辖服务边界。\n',
+    '旧版账单取现改为次日到账。\n',
+    '旧版门店收现改为扫码支付。\n',
+    '旧版订单付现改为线上支付。\n',
+    '以前期数据为准，现改为实时统计。\n',
+    '以前后一致为原则，现改为统一模板。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+
+  // Must preserve true provenance recall (前端, 未登录, 屡见, 曾见, 评审定下, 不支持->改为, 过去锚点+把/将):
+  const mustCatch = [
+    ['2026-03-02 评审会就前端架构拍板采用 React。\n', 'for-document'],
+    ['2026-03-02 评审会针对未登录场景拍板采用短信验证。\n', 'for-document'],
+    ['起因：上线后屡见日志报错，排查发现连接池泄露。\n', 'for-instruction-writing'],
+    ['起因：上线前曾见日志异常，但未阻断。\n', 'for-instruction-writing'],
+    ['安全评审定下默认开启 TLS。\n', 'for-document'],
+    ['产品负责人评审会上拍板改为周五发。\n', 'for-document'],
+    ['原方案不支持分页，现改为游标分页。\n', 'for-document'],
+    ['2026-03-02 已将原方案改为长连接。\n', 'for-document'],
+  ];
+  for (const [text, profile] of mustCatch) {
+    const r = report(w.run(['--json', '--profile', profile], text), 0);
+    assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+  }
+});
+
+test('HISTORY_CORE separates unconditional directives from past disposal, generalizes <stage>前 SOPs and preserves 当前/此前 recall (R3-1)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    // Directives/prohibitions combined with dates or 已X (must not be overridden by 20xx/已):
+    '请在 2026-06-01 前将原方案改为长连接。\n',
+    '2026-06-01 前必须将原方案改为异步处理。\n',
+    '建议在 2026-06-01 之前把原方案改为分布式缓存。\n',
+    '请把已有的原方案改为异步执行。\n',
+    '建议将已上线的原方案改为流式处理。\n',
+    '不要把已验证的原方案改为实验性实现。\n',
+    '禁止将已冻结的原方案改为其他协议。\n',
+    '升级指南：务必在 2026-06-01 前把旧版接口现在改为 v2。\n',
+    '2026-06-01 前将原方案改为长连接。\n',
+    '把已上线的原方案改为流式处理。\n',
+    // Generalized <stage>前 SOPs & cross-comma / periodic SOPs:
+    '各业务线在双周例会上敲定下个迭代的联调排期。\n',
+    '跨团队依赖评审：方案定稿前，架构评审会统一敲定接口契约与错误码。\n',
+    '开发前，架构评审会敲定接口设计。\n',
+    '提测前，评审会敲定验收用例与通过标准。\n',
+    '封版前安全评审会拍板遗留缺陷处理方式。\n',
+    '联调前例会敲定字段格式与错误码。\n',
+    '立项前产品讨论拍板预算与交付范围。\n',
+    '排期前产品讨论敲定需求优先级。\n',
+    '接入前安全评审会拍板权限边界。\n',
+    '迁移前架构评审会敲定切流步骤。\n',
+    '交付前评审会敲定验收清单。\n',
+    '部署前安全评审会拍板高风险项。\n',
+    '升级前例会敲定维护窗口。\n',
+    '需求评审结束后，例会敲定最终上线窗口。\n',
+    '常规评审会敲定接口变更清单。\n',
+    '请在 2026-06-01 前将原方案改为长连接，开发前架构评审会敲定接口设计。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+
+  // Must preserve recall for 当前/此前/目前/之前 + past disposal:
+  const mustCatch = [
+    ['2026-03-02 评审会就当前方案拍板改为异步。\n', 'for-document'],
+    ['2026-03-02 评审会就此前问题拍板改为异步。\n', 'for-document'],
+    ['之前讨论会拍板改为周五发。\n', 'for-document'],
+    ['2026-03-02 已将已上线的原方案改为长连接。\n', 'for-document'],
+  ];
+  for (const [text, profile] of mustCatch) {
+    const r = report(w.run(['--json', '--profile', profile], text), 0);
+    assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+  }
+});
+
+test('HISTORY_CORE handles subject-first change directives, prevents 已/了 from hijacking hasPastAnchor, and covers 周度/月度/季度/年度 SOPs (R4-1)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    // R4-1a: subject-first directives, prohibitions, deadlines & verb-clause disposal:
+    '原方案建议统一改为读从库。\n',
+    '原方案必须在 2026-09-30 前改为 TLS 1.3。\n',
+    '原方案不得直接改为单节点内存队列。\n',
+    '原方案需按模块逐步改为异步消息通知。\n',
+    '原方案禁止随意改为同步阻塞调用。\n',
+    '原方案请统一改为 HTTPS 协议。\n',
+    '原方案应尽快改为异步执行。\n',
+    '原方案不能直接改为前端校验。\n',
+    '原方案不要随意改为本地文件存储。\n',
+    '原方案不支持高并发，建议统一改为异步队列。\n',
+    '原方案在 2026-06-01 前将改为长连接。\n',
+    '原方案切勿直接改为明文传输。\n',
+    // R4-1b: object/context 已/了 must not hijack hasPastAnchor on stage-before / periodic SOPs:
+    '开发前，架构评审会敲定已有接口的兼容方案。\n',
+    '封版前，评审会拍板已提交缺陷的处理方式。\n',
+    '常规评审会敲定已评审的接口变更清单。\n',
+    '上线前，安全评审会针对已发现的权限隐患拍板整改优先级。\n',
+    '定期评审会就已上线模块的风险拍板整改顺序。\n',
+    '常规安全评审会对已发现漏洞拍板修复期限。\n',
+    '例行评审会就已提单变更敲定发布窗口。\n',
+    '需求评审结束后，例会针对已冻结需求敲定上线窗口。\n',
+    '每周五，例会针对已提单需求敲定下周排期。\n',
+    '开发前，评审会了解业务背景后敲定接口方案。\n',
+    '常规评审会了解风险详情后拍板处理方式。\n',
+    // Periodic meeting cadence adjectives:
+    '周度例会上敲定下周联调依赖。\n',
+    '月度架构评审会敲定公共组件重构方案。\n',
+    '季度技术规划例会上敲定核心治理项。\n',
+    '年度安全评审会拍板合规整改计划。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+
+  // Must preserve 100% recall on true past history sentences:
+  const mustCatch = [
+    ['原方案不支持分页，现改为游标分页。\n', 'for-document'],
+    ['原方案不能满足高并发，现改为异步队列。\n', 'for-document'],
+    ['原方案需要人工介入，现已改为自动触发。\n', 'for-document'],
+    ['评审会已敲定改为周五发。\n', 'for-document'],
+    ['评审会拍板了周五发周报。\n', 'for-document'],
+    ['评审会拍板过这个方案。\n', 'for-document'],
+    ['周报每周五发，评审会已敲定。\n', 'for-document'],
+    ['周报每周五发，评审会拍板了。\n', 'for-document'],
+    ['2026-03-02 已将原方案改为长连接。\n', 'for-document'],
+  ];
+  for (const [text, profile] of mustCatch) {
+    const r = report(w.run(['--json', '--profile', profile], text), 0);
+    assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+  }
 });

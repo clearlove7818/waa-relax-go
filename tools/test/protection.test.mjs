@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
 test('both styles retain all four quote modes and expose real quote failures', (t) => {
@@ -204,10 +205,12 @@ test('URLs, Markdown links, HTML anchors and Chinese slashes do not swallow edit
   assert.deepEqual(issuesFor(slashes, 'G6').map((i) => i.match), ['赋能']);
 
   const realPath = report(w.run(['--json'], '路径：/进行检查 与 ./进行检查'));
+  assert.ok(realPath.files[0].extraction.segments >= 1);
   assert.equal(issuesFor(realPath, 'G4').length, 0);
 
   // Comma, Chinese enumeration comma and sentence punctuation before paths remain protected.
   const punctPaths = report(w.run(['--json'], '请看 ./配置.md、./进行.md 和 /tmp/赋能.md。参考，./进行检查.md；./落地.md。'));
+  assert.ok(punctPaths.files[0].extraction.segments >= 1);
   assert.equal(issuesFor(punctPaths, 'G4').length, 0);
   assert.equal(issuesFor(punctPaths, 'G6').length, 0);
 });
@@ -232,12 +235,14 @@ test('Markdown triple-backtick inline code, HTML comments and nested lists stay 
   assert.deepEqual(issuesFor(nestedList, 'G6').map((i) => i.line), [3]);
 
   const indentedCodeGuard = report(w.run(['--json'], '正文说明。\n\n    进行检查。'));
+  assert.equal(indentedCodeGuard.files[0].extraction.segments, 1);
   assert.equal(issuesFor(indentedCodeGuard, 'G4').length, 0);
 });
 
 test('Markdown images do not trigger for-chat C3 while real exclamation marks still fail (B11)', (t) => {
   const w = workspace(t);
   const img = report(w.run(['--json', '--profile', 'for-chat'], '![架构图](arch.png) 见上图。'), 0);
+  assert.equal(img.files[0].extraction.segments, 1);
   assert.equal(issuesFor(img, 'C3').length, 0);
 
   const bang = report(w.run(['--json', '--profile', 'for-chat'], '保存!'), 1);
@@ -252,6 +257,7 @@ test('code scanner handles HTML entities, comments, JSX quotes, JS comparisons a
 
   w.write('comment.html', '<!-- <div>进行检查</div> -->\n<!-- stc-disable-next-line -->\n<p>进行检查</p>\n<p>保存。</p>\n');
   const comment = report(w.run(['--json', 'comment.html']));
+  assert.equal(comment.files[0].extraction.segments, 1);
   assert.equal(issuesFor(comment, 'G4').length, 0);
 
   w.write('jsx.tsx', 'const v = <p>点击"进行检查"</p>;\nif (a > b && c < d) { const s = "赋能"; }\n');
@@ -322,6 +328,7 @@ test('不应该/不应当 avoid double polarity hit (B15), 迷你 avoids W2 (B16
   assert.deepEqual(issuesFor(inst, 'I1').map((i) => i.match), ['不应', '不应', '应该']);
 
   const mini = report(w.run(['--json', '--profile', 'for-web-dev'], '迷你卡片，您好。'));
+  assert.equal(mini.files[0].extraction.segments, 1);
   assert.equal(issuesFor(mini, 'W2').length, 0);
   const mixed = report(w.run(['--json', '--profile', 'for-web-dev'], '你的卡片，您好。'));
   assert.equal(issuesFor(mixed, 'W2').length, 1);
@@ -420,7 +427,259 @@ test('G17 ellipsis guard avoids false positives on quotes, masked literals, CLI,
   ];
   for (const text of safe) {
     const r = report(w.run(['--json', '--quotes', 'preserve'], text));
+    assert.ok(r.files[0].extraction.segments >= 1, text);
     const hits = issuesFor(r, 'G17').filter((i) => i.match === '...');
     assert.deepEqual(hits, [], text);
   }
+});
+
+test('G17 ellipsis skips CLI placeholders, leading .../ paths and ASCII quotes, and aligns advice quotes with style (F5, F10)', (t) => {
+  const w = workspace(t);
+  const safe = [
+    '用法：check [选项] <文件或目录...>。\n',
+    '用法：check [文件路径...] 说明。\n',
+    '请查看.../config.md 配置文件。\n',
+    '不要写 "加载中..."，应改用 “……”。\n',
+    "不要写 '加载中...'，应改用 “……”。\n",
+  ];
+  for (const text of safe) {
+    const r = report(w.run(['--json', '--quotes', 'preserve'], text));
+    assert.ok(r.files[0].extraction.segments >= 1, text);
+    assert.deepEqual(issuesFor(r, 'G17').filter((i) => i.match === '...'), [], text);
+  }
+
+  // Own cli.mjs produces zero T009 false positives:
+  const cliPath = fileURLToPath(new URL('../check/src/cli.mjs', import.meta.url));
+  const cliRes = report(w.run(['--json', cliPath]));
+  assert.ok(cliRes.files[0].extraction.segments >= 1);
+  assert.deepEqual(issuesFor(cliRes, 'G17').filter((i) => i.match === '...'), []);
+
+  // JS string literal '加载中...' (delimiters stripped) still flags T009, and advice matches active style:
+  w.write('msg.js', "const s = '加载中...';\n");
+  const jsRes = report(w.run(['--json', 'msg.js']));
+  const jsEllipsis = issuesFor(jsRes, 'G17').filter((i) => i.match === '...');
+  assert.equal(jsEllipsis.length, 1);
+  assert.equal(jsEllipsis[0].col, 15);
+  assert.match(jsEllipsis[0].title, /“……”/);
+
+  const techRes = report(w.run(['--json', '--style', 'tech-doc'], '处理中...\n'));
+  const techEllipsis = issuesFor(techRes, 'G17').filter((i) => i.match === '...');
+  assert.equal(techEllipsis.length, 1);
+  assert.match(techEllipsis[0].title, /「……」/);
+  assert.match(techEllipsis[0].suggestion, /「……」/);
+});
+
+test('topicHeading requires at least one substantive object char before the weak verb (F10)', (t) => {
+  const w = workspace(t);
+  for (const text of ['# 优化方案\n', '## 1. 优化方案\n', '## <a id="opt"></a>优化方案\n']) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text));
+    assert.ok(issuesFor(r, 'G5').some((i) => i.match === '优化'), text);
+  }
+  for (const text of ['# 构建速度优化方案\n', '# API 优化方案\n', '## <a id="opt"></a>构建速度优化方案\n']) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text));
+    assert.equal(r.files[0].extraction.segments, 1, text);
+    assert.deepEqual(issuesFor(r, 'G5').filter((i) => i.match === '优化'), [], text);
+  }
+});
+
+test('JSX interpolation, self-closing tags, TS generics, non-JSX extensions, raw script/style and bare URL punctuation work cleanly (F6, F7)', (t) => {
+  const w = workspace(t);
+
+  // JSX interpolation, nested JSX and self-closing tags keep text extraction intact:
+  w.write('interp.tsx', [
+    'const a = <p>请进行检查：{count} 进行复核</p>;',
+    'const b = <div><Icon title="底子" onClick={() => fn(x > y)} />进行检查</div>;',
+    'const c = <p><br />进行检查</p>;',
+    'const d = <div>{ok ? <span>进行检查</span> : "护城河"}后续进行复核</div>;',
+    'const e = <p>(进行检查)</p>;',
+  ].join('\n') + '\n');
+  const interp = report(w.run(['--json', 'interp.tsx']));
+  assert.equal(issuesFor(interp, 'G4').length, 7);
+  assert.deepEqual(issuesFor(interp, 'G23').map((i) => i.match), ['底子', '护城河']);
+  assert.equal(issuesFor(interp, 'G17').length, 0);
+
+  // Single-param generic arrows in TSX stay code while non-JSX .ts/.js ignore angle brackets completely:
+  w.write('generic.tsx', [
+    'const fn1 = <T>(x: T) => "底子" + <p>保存</p>;',
+    'const fn2 = <T>(x: (a: T) => void): string => "护城河";',
+  ].join('\n') + '\n');
+  const genTsx = report(w.run(['--json', 'generic.tsx']));
+  assert.deepEqual(issuesFor(genTsx, 'G23').map((i) => i.match), ['底子', '护城河']);
+  assert.equal(issuesFor(genTsx, 'G17').length, 0);
+
+  w.write('plain.ts', [
+    'const x = <MyType>val + "底子";',
+    'if (a <b && c > d) { const msg = "进行检查"; }',
+    'const t1 = `保存${"}"}进行检查`;',
+    'const t2 = `保存${`内层${a}`}进行复核`;',
+  ].join('\n') + '\n');
+  const plainTs = report(w.run(['--json', 'plain.ts']));
+  assert.deepEqual(issuesFor(plainTs, 'G23').map((i) => i.match), ['底子']);
+  assert.equal(issuesFor(plainTs, 'G4').length, 3);
+  assert.equal(issuesFor(plainTs, 'G17').length, 0);
+
+  // <script> and <style> raw-text blocks in Vue/HTML/Svelte/Astro isolate comparisons and string-embedded </script>:
+  w.write('App.vue', [
+    '<script lang="ts">',
+    '// </script>',
+    'const s = "</script>底子";',
+    'if (a <b && c > d) { const m = "进行检查"; }',
+    '</script>',
+    '<style scoped>.a { background: url(https://example.com); content: "护城河"; }</style>',
+    '<template><p>请进行检查：{{ count }} 进行复核</p></template>',
+  ].join('\n') + '\n');
+  const vue = report(w.run(['--json', 'App.vue']));
+  assert.deepEqual(issuesFor(vue, 'G23').map((i) => i.match), ['底子', '护城河']);
+  assert.equal(issuesFor(vue, 'G4').length, 3);
+  assert.equal(issuesFor(vue, 'G17').length, 0);
+
+  // Bare URLs stop at general punctuation (curly quotes, em-dash, ellipsis) without swallowing Chinese prose (F7):
+  for (const line of [
+    '访问“https://example.com/doc”并进行检查。\n',
+    '参考 https://example.com/doc—并进行检查。\n',
+    '参考 https://example.com/doc……并进行检查。\n',
+  ]) {
+    const r = report(w.run(['--json'], line));
+    assert.deepEqual(issuesFor(r, 'G4').map((i) => i.match), ['进行'], line);
+  }
+});
+
+test('comment-closing prose, TSX generic returns/components, brace recovery, React casing, anchored numbering and feet marks (N2-N8)', (t) => {
+  const w = workspace(t);
+
+  // N2: Multi-line HTML comment closing line trailing prose is not dropped as indented code:
+  for (const [doc, expectedCol] of [
+    ['<!--\n注释\n--> 进行检查。\n', 5],
+    ['<!--\n注释\n结束 --> 进行检查。\n', 8],
+  ]) {
+    const r = report(w.run(['--json'], doc));
+    assert.equal(r.files[0].extraction.segments, 1, doc);
+    assert.deepEqual(issuesFor(r, 'G4').map((i) => [i.line, i.col]), [[3, expectedCol]], doc);
+  }
+
+  // N3: TSX generic arrows with Promise<T> / object / multiline / callback return types & interface call signatures:
+  w.write('ts-ret.tsx', [
+    'const load = async <T>(url: string): Promise<T> => {',
+    '  const a = "底子";',
+    '  return fetch(url);',
+    '};',
+    'const make = <T>(x: T): { ok: boolean } => ({ ok: true });',
+    'const multi = <T>(x: T):',
+    '  Promise<(a: T) => void> => Promise.resolve(() => {});',
+    'interface Fn { <T>(x: T): T; }',
+    'const after = "护城河";',
+    'const jsxColon = <p>(进行检查): 价格; 详情</p>;',
+  ].join('\n') + '\n');
+  const tsRet = report(w.run(['--json', 'ts-ret.tsx']));
+  assert.deepEqual(issuesFor(tsRet, 'G23').map((i) => i.match), ['底子', '护城河']);
+  assert.deepEqual(issuesFor(tsRet, 'G4').map((i) => i.match), ['进行']);
+  assert.equal(issuesFor(tsRet, 'G17').length, 0);
+
+  // N4: Generic JSX components (paired, self-closing, nested type args, member names, union/object/arrow type args):
+  w.write('gen-jsx.tsx', [
+    'const a = <Table<Row> title="底子">进行检查</Table>;',
+    'const b = <Select<Option> placeholder="护城河" />;',
+    'const c = <List<Array<Item>> data={d} title="打法">进行复核</List>;',
+    'const d = <Form.Item<FieldType> label="接地气">进行提交</Form.Item>;',
+    'const e = <Table<A, B | C, { k: number; v: string }, (x: Row) => void> title="组合拳">进行确认</Table>;',
+    'const after = "底子";',
+  ].join('\n') + '\n');
+  const genJsx = report(w.run(['--json', 'gen-jsx.tsx']));
+  assert.deepEqual(issuesFor(genJsx, 'G23').map((i) => i.match), ['底子', '护城河', '打法', '接地气', '组合拳', '底子']);
+  assert.equal(issuesFor(genJsx, 'G4').length, 4);
+  assert.equal(issuesFor(genJsx, 'G17').length, 0);
+
+  // N5: Unclosed JSX inside { ... } recovers cleanly at closing '}' without swallowing following code:
+  w.write('unclosed-block.tsx', [
+    'function A() {',
+    '  return <div>进行检查;',
+    '}',
+    'const after = "底子";',
+    'const el = <div>{ok ? <span>未闭合 : "打法"}</div>;',
+    'const tail = "护城河";',
+  ].join('\n') + '\n');
+  const unclosed = report(w.run(['--json', 'unclosed-block.tsx']));
+  assert.ok(issuesFor(unclosed, 'G23').some((i) => i.match === '底子'));
+  assert.ok(issuesFor(unclosed, 'G23').some((i) => i.match === '护城河'));
+  assert.equal(issuesFor(unclosed, 'G17').filter((i) => i.line === 4 || i.line === 6).length, 0);
+
+  // N6: React uppercase <Style>/<Script>/<Link> stay JSX while HTML <SCRIPT>/<STYLE> stay raw-text:
+  w.write('casing.tsx', [
+    'const a = <Style><p>进行检查</p></Style>;',
+    'const b = <Script><p>进行复核</p></Script>;',
+    'const c = <Link href="/x">进行提交</Link>;',
+  ].join('\n') + '\n');
+  const casingTsx = report(w.run(['--json', 'casing.tsx']));
+  assert.equal(issuesFor(casingTsx, 'G4').length, 3);
+  w.write('upper.html', '<SCRIPT>const x = "底子";</SCRIPT><STYLE>.a{content:"护城河"}</STYLE><p>进行检查</p>\n');
+  const upperHtml = report(w.run(['--json', 'upper.html']));
+  assert.deepEqual(issuesFor(upperHtml, 'G23').map((i) => i.match), ['底子', '护城河']);
+  assert.deepEqual(issuesFor(upperHtml, 'G4').map((i) => i.match), ['进行']);
+
+  // N7: topicHeading strips inline HTML anchors before stripping Chinese/numeric section numbering:
+  const anchorNum = report(w.run(['--json', '--profile', 'for-document'], '## <a id="x"></a>一、优化方案\n'));
+  assert.ok(issuesFor(anchorNum, 'G5').some((i) => i.match === '优化'));
+  const anchorObj = report(w.run(['--json', '--profile', 'for-document'], '## <a id="x"></a>一、构建速度优化方案\n'));
+  assert.equal(anchorObj.files[0].extraction.segments, 1);
+  assert.deepEqual(issuesFor(anchorObj, 'G5').filter((i) => i.match === '优化'), []);
+
+  // N8: Digit-prefixed feet/arcminute single quote does not mask T009 ellipsis:
+  const feet = report(w.run(['--json'], "长度 10' 正在加载... 宽 20'\n"));
+  assert.equal(issuesFor(feet, 'G17').filter((i) => i.match === '...').length, 1);
+});
+
+test('TSX generic function/class declarations, long arrow return types and chapter/parenthesized headings work cleanly (R2-2, R2-3)', (t) => {
+  const w = workspace(t);
+  const pad = 'a'.repeat(260);
+  const cases = [
+    ['fn-default.tsx', 'export default function <T>(props: { item: T }) {\n  return <div>进行检查</div>;\n}\nconst after = "底子";\n', ['底子'], 1],
+    ['fn-expr.tsx', 'const fn = function <T>(x: T) {\n  return "底子";\n};\nconst after = "护城河";\n', ['底子', '护城河'], 0],
+    ['fn-async-long.tsx', `export default async function <T>(x: T): Promise<T> {\n  const a = "底子";\n  const pad = "${pad}";\n  return x;\n}\nconst after = "护城河";\n`, ['底子', '护城河'], 0],
+    ['fn-async-asi.tsx', 'export default async function <T>(x: T): Promise<T> {\n  const a = "底子"\n  return x\n}\nconst after = "护城河"\n', ['底子', '护城河'], 0],
+    ['fn-gen.tsx', 'const gen = function* <T>(x: T) {\n  yield "底子";\n};\nconst after = "护城河";\n', ['底子', '护城河'], 0],
+    ['cls-gen.tsx', 'const Box = class <T> {\n  label = "底子";\n};\nconst after = "护城河";\n', ['底子', '护城河'], 0],
+    ['arrow-long.tsx', `const longArrow = <T>(a: string, b: Record<string, { ${'k'.repeat(40)}: number; ${'m'.repeat(40)}: string; ${'n'.repeat(40)}: boolean; ${'p'.repeat(40)}: T }>): Promise<{ ${'r'.repeat(40)}: T; ${'s'.repeat(40)}: string; ${'t'.repeat(40)}: number; ${'u'.repeat(40)}: boolean }> => Promise.resolve({} as any);\nconst after = "底子";\n`, ['底子'], 0],
+  ];
+  for (const [name, code, expG23, expG4] of cases) {
+    w.write(name, code);
+    const r = report(w.run(['--json', name]));
+    assert.deepEqual(issuesFor(r, 'G23').map((i) => i.match), expG23, name);
+    assert.equal(issuesFor(r, 'G4').length, expG4, name);
+    assert.equal(issuesFor(r, 'G17').length, 0, name);
+  }
+
+  // R2-3 / R3-3: topicHeading strips parenthesized Chinese numbering & chapter/part prefixes (including 部分):
+  for (const text of [
+    '## <a id="x"></a>（一）优化方案\n',
+    '## 第一章 优化方案\n',
+    '## 第 2 节 优化方案\n',
+    '## 第一部分 优化方案\n',
+    '## 第 2 部分 优化方案\n',
+    '## <a id="x"></a>第一部分 优化方案\n',
+  ]) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text));
+    assert.ok(issuesFor(r, 'G5').some((i) => i.match === '优化'), text);
+  }
+  for (const text of [
+    '## <a id="x"></a>（一）构建速度优化方案\n',
+    '## 第一章 构建速度优化方案\n',
+    '## 第一部分 构建速度优化方案\n',
+    '## 第三方接入优化方案\n',
+  ]) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text));
+    assert.equal(r.files[0].extraction.segments, 1, text);
+    assert.deepEqual(issuesFor(r, 'G5').filter((i) => i.match === '优化'), [], text);
+  }
+
+  // R3-2: Long (>=39 chars) JSX/HTML/Vue tag names close symmetrically, and spaced generic fn/class declarations stay code:
+  w.write('long-tag.tsx', [
+    'const ui = <Settings.Notifications.DeliveryPreferences>进行检查</Settings.Notifications.DeliveryPreferences>;',
+    'function foo <T>(x: T) { return "护城河"; }',
+    'class Box <T> { label = "打法"; }',
+    'const after = "底子";',
+  ].join('\n') + '\n');
+  const longTag = report(w.run(['--json', 'long-tag.tsx']));
+  assert.deepEqual(issuesFor(longTag, 'G4').map((i) => i.match), ['进行']);
+  assert.deepEqual(issuesFor(longTag, 'G23').map((i) => i.match), ['护城河', '打法', '底子']);
+  assert.equal(issuesFor(longTag, 'G17').length, 0);
 });

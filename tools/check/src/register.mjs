@@ -1,9 +1,8 @@
 // G23: formal documents and customer-facing pages use the written register.
 // Hits from dictionary/register.yaml are always non-blocking warnings for context review.
-import { asciiQuotePairs, isCodeFile, isJsonFile } from './extract.mjs';
+import { isCodeFile, isJsonFile, maskChineseAsciiQuotes } from './extract.mjs';
 
 const EVERY_SCOPE = new Set(['俚语', '比喻']);
-const HAS_HAN = /[\u4e00-\u9fff]/;
 const CHINESE_QUOTES = /“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』/g;
 const blank = (s) => ' '.repeat(s.length);
 
@@ -34,20 +33,6 @@ function excepted(text, index, word, exceptions = []) {
     }
     return false;
   });
-}
-
-function maskChineseAsciiQuotes(text) {
-  if (!text.includes('"')) return text;
-  const pairs = asciiQuotePairs(text);
-  let out = '';
-  let last = 0;
-  for (const pair of pairs) {
-    if (HAS_HAN.test(pair.text)) {
-      out += text.slice(last, pair.index) + blank(pair.text);
-      last = pair.index + pair.text.length;
-    }
-  }
-  return last === 0 ? text : out + text.slice(last);
 }
 
 /** Return [{ index, match, entry }] sorted by position; overlapping hits keep the longer word. */

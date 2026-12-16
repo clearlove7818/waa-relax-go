@@ -44,16 +44,92 @@ export const UI_ECHO_ADVICE = '按 W9 三档判断：每次都要看的留在界
 export const HISTORY_ADVICE = '按 G20 由上下文判断：若属现行规范或指令且读者照做时用不上，移至变更记录或提交说明；若本文件属复盘、ADR、变更记录或确需交代迁移背景，直接保留。';
 
 // Narrow 15% deterministic tripwires for provenance/history leaked into active docs or instructions (85% stays in rules).
-const HISTORY_POINTER_RE = /(?:详?见|参考|移至|另见|见下|参见)/;
+const HISTORY_POINTER_RE = /(?:详见|另见|参见|移至|已迁至|归档于|链接见|(?<![常未没不意可遇罕少难偏洞真独浅先听看相再会拜接显屡曾])见(?:下文|上文|下(?:[表图方节页。，,.；;]|$)|附录|附表|附图|第|文档|链接|说明|提交|变更|更新|决策|复盘|记录|日志|表|图|《|[ \t]?(?:CHANGELOG|PR|Issue|\[))|参考(?:文档|链接|附录|提交|变更|记录|日志|《|[ \t]?\[))/i;
+const HISTORY_SENT_BOUND_RE = /[。！？；;\n|]/;
+const HISTORY_CLAUSE_BOUND_RE = /[。！？；;，,（(\n|]/;
+const HISTORY_DEADLINE_RE = /截止|截至|结束后[，,]?\s*(?:由|再|进行|可|方可|才)/;
+const HISTORY_BEFORE_RE = /(?<=[A-Za-z0-9\u4e00-\u9fff])[ \t]*(?:之前|(?<![之当此以目])前)(?![端置台提景辈驱缀述文期线后导项页一]|半天|夕)/;
+const HISTORY_SOP_BEFORE_RE = /(?:未经|须经|必须|需要|(?<![无不])须|(?<![必所供按])需(?![求要])|(?<![不对相响适回供答呼反])应(?![用对答急聘变])|(?<![主重必摘纲提需])要(?![点素求件闻])|通过|提交|建议|请|尚未|仍未|还未|未(?:经|在|于|能|曾|获|过|被|通过|拍板|敲定|定下)|没(?:有)?(?:拍板|敲定|定下)|不得|不可|不能|不要|禁止|严禁|切勿|是否|能否|计划|预计|准备|(?<![模比虚草])拟(?:于|在|由|将|拍板|敲定|定下)?|将(?:于|在|由|会|按|拍板|敲定|定下)|(?<![接等对看厚虐优款招期])待|每(?:次|天|日|周|月|季|年|轮|期)|下(?:次|周|月|季|轮|阶段))/;
+const HISTORY_DECISION_PLAN_RE = /(?:里程碑|排期|目标|计划|节点)[：:]/;
+const HISTORY_DECISION_SOP_SENT_RE = /(?:每(?:次|天|日|周|月|季|年|轮|期)|(?:周|月|季|年)度|双周|定期|常规|例行|结束后|负责(?!人)|有权|如需|如遇|遇到|里程碑)/;
+const HISTORY_TIMELESS_YOU_RE = /由[^。！？；;，,\n]{0,12}$/;
+const HISTORY_PAST_ANCHOR_RE = /20\d{2}|上次|当时|已(?:经)?(?:拍板|敲定|定下)$/;
+const HISTORY_PAST_AFTER_RE = /^[了过]/;
+const HISTORY_SOP_AFTER_RE = /^(?:(?:是否|能否|不得|不可|不能|禁止|严禁)|[^：:，,。！？；;\n]{0,12}?(?:后(?:再|才|方可|才可|才能|即可|就可以)|前(?:不得|不可|不能|禁止|严禁)|方可|才可|才能|即可|就可以|则))|[？?]\s*$/;
+const HISTORY_CONDITIONAL_OPENER_RE = /(?:^|[，,；;（(\s])(?:如果|若|当(?![时前初年日])|一旦|凡|只要|除非)/;
+const HISTORY_CHANGE_VERB_RE = /(?:改成|改为|改由|换成|换为)$/;
+const HISTORY_CHANGE_PAST_RE = /20\d{2}|当时|当初|此前|先前|早先|最初|去年|上月|上周|上次|那次|后来|已经|已|曾/;
+const HISTORY_CHANGE_DIRECTIVE_RE = /(?:请|建议|需要|必须|务必|不得|不可|不能|不要|禁止|严禁|切勿|(?<![不对相响适回供答呼反])应(?![用对答急聘变])|(?<![无不])须|(?<![必所供按])需(?![求要])|(?<![不无])可(?![能靠见用行])|(?<![不未没无])(?:支持|允许|自动)|是否|能否|如需|如遇|遇到)/;
+const HISTORY_CHANGE_RUNTIME_RE = /(?<![不未没无])(?:自动|支持|允许)|按配置|动态/;
+const HISTORY_CHANGE_IMPERATIVE_RE = /(?:请|建议|可以|(?<![不无])可(?![能靠见用行])|(?<![不对相响适回供答呼反])应(?![用对答急聘变])|(?<![无不])须|(?<![必所供按])需(?![求要])|需要|必须|不会|不再|无需|不必|不得|不可|不能|不要|禁止|尚未|仍未|还未|未|没(?:有)?)\s*(?:改成|改为|改由|换成|换为)$/;
+const clauseBounds = (text, start, end, boundRe) => {
+  let lo = start;
+  while (lo > 0 && !boundRe.test(text[lo - 1])) lo -= 1;
+  let hi = end;
+  while (hi < text.length && !boundRe.test(text[hi])) hi += 1;
+  return [lo, hi];
+};
+const notPointerClause = (text, m) => {
+  const [lo, hi] = clauseBounds(text, m.index, m.index, HISTORY_SENT_BOUND_RE);
+  return !HISTORY_POINTER_RE.test(text.slice(lo, hi));
+};
+const isPastDecisionMatch = (text, m) => {
+  const start = m.index;
+  const end = start + m[0].length;
+  const [sentLo, sentHi] = clauseBounds(text, start, end, HISTORY_SENT_BOUND_RE);
+  const [subLo] = clauseBounds(text, start, end, HISTORY_CLAUSE_BOUND_RE);
+  const subBefore = text.slice(subLo, end);
+  const sentBefore = text.slice(sentLo, end);
+  const sentAfter = text.slice(end, sentHi);
+  const isQuestion = text[sentHi] === '？' || text[sentHi] === '?' || /[？?]/.test(sentAfter);
+  const hasPastAnchor = HISTORY_PAST_ANCHOR_RE.test(subBefore) || HISTORY_PAST_AFTER_RE.test(sentAfter);
+  const timelessYou = HISTORY_TIMELESS_YOU_RE.test(subBefore) && !hasPastAnchor;
+  return !isQuestion
+    && !timelessYou
+    && !HISTORY_BEFORE_RE.test(subBefore)
+    && !HISTORY_DEADLINE_RE.test(sentBefore)
+    && !HISTORY_DECISION_PLAN_RE.test(sentBefore)
+    && !HISTORY_SOP_BEFORE_RE.test(hasPastAnchor ? subBefore : sentBefore)
+    && (hasPastAnchor || (!HISTORY_BEFORE_RE.test(sentBefore) && !HISTORY_DECISION_SOP_SENT_RE.test(sentBefore)))
+    && !HISTORY_CONDITIONAL_OPENER_RE.test(sentBefore)
+    && !HISTORY_SOP_AFTER_RE.test(sentAfter);
+};
+const isPastChangeMatch = (text, m) => {
+  const start = m.index;
+  const end = start + m[0].length;
+  const [sentLo, sentHi] = clauseBounds(text, start, end, HISTORY_SENT_BOUND_RE);
+  const beforeMatch = text.slice(sentLo, start);
+  const sentBefore = text.slice(sentLo, end);
+  const sentAfter = text.slice(end, sentHi);
+  const verbMatch = HISTORY_CHANGE_VERB_RE.exec(m[0]);
+  const verbStart = verbMatch ? start + verbMatch.index : end;
+  const [verbSubLo] = clauseBounds(text, verbStart, verbStart, HISTORY_CLAUSE_BOUND_RE);
+  const verbClauseBefore = text.slice(Math.max(sentLo, verbSubLo), verbStart);
+  const isQuestion = text[sentHi] === '？' || text[sentHi] === '?' || /[？?]/.test(sentAfter);
+  const hasDirectiveLead = HISTORY_CHANGE_DIRECTIVE_RE.test(beforeMatch)
+    || HISTORY_CHANGE_DIRECTIVE_RE.test(verbClauseBefore);
+  const disposalTarget = /[将把]/.test(beforeMatch) ? beforeMatch : verbClauseBefore;
+  const disposalMatch = /[将把]/.exec(disposalTarget);
+  const beforeDisposal = disposalMatch ? disposalTarget.slice(0, disposalMatch.index) : '';
+  const hasNonPastDisposal = Boolean(disposalMatch)
+    && (!HISTORY_CHANGE_PAST_RE.test(beforeDisposal) || HISTORY_BEFORE_RE.test(disposalTarget));
+  return !isQuestion
+    && !hasDirectiveLead
+    && !hasNonPastDisposal
+    && !HISTORY_BEFORE_RE.test(verbClauseBefore)
+    && !HISTORY_CONDITIONAL_OPENER_RE.test(sentBefore)
+    && !HISTORY_CHANGE_RUNTIME_RE.test(m[0])
+    && !HISTORY_CHANGE_IMPERATIVE_RE.test(m[0]);
+};
 const HISTORY_GENERAL_HINT = /(?:改动沿革|版本沿革|历史背景|拍板|敲定|定下|原方案|改为|改成|改由|换为|换成)/;
 const HISTORY_INST_HINT = /(?:起因|事故经过)/;
 const HISTORY_GENERAL_PATTERNS = [
-  [/(?:^|[\s（(>*，,。；;])(?:改动沿革|版本沿革|历史背景)(?:\*\*|__)?(?:[：:]|是)[^\n]{0,28}/g, (text) => !HISTORY_POINTER_RE.test(text)],
-  [/(?:评审会|复盘会|讨论会|例会|团队讨论|上次讨论|架构评审|安全评审|产品讨论|20\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}\s*[日号]?)?)[^。！？；;\n|]{0,16}?(?:拍板|敲定|定下)/g, null],
-  [/原方案[^。！？；;\n|]{0,32}?(?:后来|现已?|现在|已)?(?:改成|改为|改由|换成|换为)/g, null],
-  [/(?:先前|此前|早先|最初|旧版|上一版|原先|以前(?!置))[^。！？；;\n|]{0,28}?(?:后来|现已|现在|现)(?:改成|改为|改由|换成|换为)/g, null],
+  [/(?<=^|[\s（(>*_，,。；;])(?:改动沿革|版本沿革|历史背景)(?:\*\*|__)?(?:[：:]|是)[^。！？；;\n]{0,28}[。！？]?/g, notPointerClause],
+  [/(?:评审会|复盘会|讨论会|例会|团队讨论|上次讨论|架构评审|安全评审|产品讨论|20\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}\s*[日号]?)?)[^。！？；;\n|]{0,16}?(?:拍板|敲定|(?<![确设指规锁认决拟判鉴标圈核商约议制固稳划界选绑限评既暂测断假预法额锚特恒肯否必一不未待原搞排初厘]|(?<!评)审)定下(?=(?:来|了|的|过|后|方案|规则|边界|架构|口径|标准|接口|结论|策略|方向|目标|范围|路线|选型|设计|机制|流程|规范|约定|原则|基线|版本|协议|格式|阈值|配额|时间|日期|周期|节奏|清单|名单|人选|分工|预算|价格|报价|结构|模式|路径|命名|目录|文档|计划|排期|要求|条件|底线|红线|此|这|该|新|旧|最终|默认|统一|改(?:为|成|由)|换(?:为|成)|采用|使用|保留|取消|删除|关闭|开启|以|为|由|按|从|将|把|每|只|仅|先|不)))/g, isPastDecisionMatch],
+  [/原方案[^。！？；;\n|]{0,32}?(?:后来|现已?|现在|已)?(?:改成|改为|改由|换成|换为)/g, isPastChangeMatch],
+  [/(?:先前|此前|早先|最初|旧版|上一版|原先|以前(?![置端者台提景辈驱缀述文期线后导项页]))[^。！？；;\n|]{0,28}?(?:后来|(?<![出发实复体表展呈重再隐涌浮闪提返兑变折套贴取收付存领显具突乍频])(?:现已|现在|现))(?:改成|改为|改由|换成|换为)/g, isPastChangeMatch],
 ];
-const HISTORY_INST_PATTERN = /(?:^|[\s（(>*，,。；;])(?:起因|事故经过)(?:\*\*|__)?(?:[：:]|是)[^\n]{0,28}/g;
+const HISTORY_INST_PATTERN = /(?<=^|[\s（(>*_，,。；;])(?:起因|事故经过)(?:\*\*|__)?(?:[：:]|是)[^。！？；;\n]{0,28}[。！？]?/g;
 const HISTORY_MESSAGE = '疑似在正文交代拍板或旧方案沿革（极窄下限提示）';
 
 const RECORD_NAME_RE = new RegExp([
@@ -61,13 +137,13 @@ const RECORD_NAME_RE = new RegExp([
   '(?:^|[-_. ])(?:history|release[-_ ]?notes|minutes|retro|retrospective|journal|log)(?:[-_. ](?:v?\\d[\\d.]*|zh|en|cn))*\\.\\w+$',
   '(?:决策记录|决定记录|拍板记录|变更记录|变更日志|更新日志|修订记录|升级记录|迁移记录|迭代记录|版本记录|纪要|复盘|工作记录|日志)(?=[-_. （(]|$)',
 ].join('|'), 'i');
-const RECORD_HEADING_RE = /(?:变更|更新|修订|改动|版本|决策|拍板|升级|迁移)(?:记录|日志|历史|沿革|说明)|changelog|release notes|revision history|migration/i;
+const RECORD_HEADING_RE = /(?:(?:变更|更新|修订|改动|版本|决策|拍板|升级|迁移)(?:记录|日志|历史|沿革)|历史沿革|架构决策|复盘(?:报告|总结)?|会议纪要|纪要)(?![\u4e00-\u9fff])|\b(?:change[-_ ]?logs?|release[-_ ]?notes|revision[-_ ]?history|history|adrs?|decisions|decision[-_ ]?(?:log|records?)|post[- ]?mortems?|migration[-_ ]?(?:logs?|history|notes))\b/i;
 
 export function isRecordFile(filePath) {
   const parts = String(filePath).split(/[\\/]/).filter((p) => p && p !== '.');
   const name = parts.pop() ?? '';
   if (/^(?:AGENTS|CLAUDE|SKILL|README)\b/i.test(name)) return false;
-  return RECORD_NAME_RE.test(name) || parts.includes('daily_log') || /^(?:logs?|adrs?)$/i.test(parts.at(-1) ?? '');
+  return RECORD_NAME_RE.test(name) || parts.some((p) => /^(?:logs?|adrs?|daily_log)$/i.test(p));
 }
 
 export const isRecordHeading = (text) => RECORD_HEADING_RE.test(text);
@@ -75,10 +151,11 @@ export const isRecordHeading = (text) => RECORD_HEADING_RE.test(text);
 // These patterns identify review candidates. Necessity depends on the reader and task.
 export function antiEchoCandidates(text, profile, { record = false } = {}) {
   const found = [];
-  const scan = (pattern, message, suggestion, kind) => {
+  const scan = (pattern, message, suggestion, kind, matchGuard) => {
     pattern.lastIndex = 0;
     let m;
     while ((m = pattern.exec(text))) {
+      if (matchGuard && !matchGuard(text, m)) continue;
       const start = m.index;
       const end = start + m[0].length;
       if (found.some((f) => start < f.index + f.match.length && end > f.index)) continue;
@@ -92,13 +169,12 @@ export function antiEchoCandidates(text, profile, { record = false } = {}) {
   scan(PRODUCTION_TRADEOFF, '制作取舍可能多余：结合整句判断读者是否需要这项使用边界');
   if (!record && (profile === 'for-document' || profile === 'for-instruction-writing')) {
     if (HISTORY_GENERAL_HINT.test(text)) {
-      for (const [pattern, guard] of HISTORY_GENERAL_PATTERNS) {
-        if (guard && !guard(text)) continue;
-        scan(pattern, HISTORY_MESSAGE, HISTORY_ADVICE, 'history');
+      for (const [pattern, matchGuard] of HISTORY_GENERAL_PATTERNS) {
+        scan(pattern, HISTORY_MESSAGE, HISTORY_ADVICE, 'history', matchGuard);
       }
     }
-    if (profile === 'for-instruction-writing' && HISTORY_INST_HINT.test(text) && !HISTORY_POINTER_RE.test(text)) {
-      scan(HISTORY_INST_PATTERN, HISTORY_MESSAGE, HISTORY_ADVICE, 'history');
+    if (profile === 'for-instruction-writing' && HISTORY_INST_HINT.test(text)) {
+      scan(HISTORY_INST_PATTERN, HISTORY_MESSAGE, HISTORY_ADVICE, 'history', notPointerClause);
     }
   }
   if (profile === 'for-web-dev') {

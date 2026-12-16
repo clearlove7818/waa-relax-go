@@ -1,6 +1,6 @@
 # 界面规则 · for-web-dev
 
-适用于网页与应用界面文字（按钮、标签、提示、报错、通知、空状态与正文）；也适用于官网、对客方案与分享页行动文案（`W1–W9`）。按读者归类：展示给用户的通知模板属本场景，日志与注释属文档。默认弯引号“”，中英数字间空一格；动作词与风险分级须核对产品真实行为。遵循 [`for-all.md`](for-all.md)、[全局硬边界](../SKILL.md#全局硬边界)与[技术文档协作](../references/tech-doc-compatibility.md)。
+适用于网页与应用界面文字（按钮、标签、提示、报错、通知、空状态与正文）；也适用于官网、对客方案与分享页行动文案（`W1–W9`）。按读者归类：展示给用户的通知模板属本场景，日志与注释属文档。默认弯引号“”，中英数字间空一格；动作词与风险分级须核对产品真实行为。对客页、改审校与长文须兼读 [`for-all.md`](for-all.md)、[编辑流程](../references/editing-workflow.md)与 [`register.yaml`](../dictionary/register.yaml)；纯短微文案起草可按 [SKILL.md](../SKILL.md#执行顺序) 快路径凭核心原则、W1–W9 与 `recommended.yaml` 落笔，仍守[全局硬边界](../SKILL.md#全局硬边界)与[技术文档协作](../references/tech-doc-compatibility.md)。
 
 ### <a id="w1"></a>W1 不用含糊复数人称和第三人称
 

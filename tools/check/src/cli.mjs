@@ -5,7 +5,7 @@ import { join, resolve, parse, isAbsolute, sep } from 'node:path';
 import { lintText, loadDictionary, PROFILES, STYLES, QUOTES, quoteStyle } from './core.mjs';
 import { isCodeFile } from './extract.mjs';
 import { formatReport } from './report.mjs';
-import { parseReviewDecisions, reviewAntiEcho } from './anti-echo.mjs';
+import { antiEchoFingerprint, parseReviewDecisions, reviewAntiEcho } from './anti-echo.mjs';
 
 // Directories skipped when walking a directory: dependencies, build output, and names that start with ".".
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
@@ -229,6 +229,14 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
   }
 
   const antiEcho = opts.antiEcho ? reviewAntiEcho(report, decisions) : undefined;
+  if (!opts.warnings && antiEcho?.accepted.length) {
+    const acceptedIds = new Set(antiEcho.accepted.map((item) => item.id));
+    for (const file of report) {
+      file.issues = file.issues.filter(
+        (x) => x.level === 'error' || x.rule !== 'G20' || !acceptedIds.has(antiEchoFingerprint(file.path, x, file.contentHash)),
+      );
+    }
+  }
   const result = { style: opts.style, quotes: chosenQuotes, errors, warnings, files: report, ...(antiEcho ? { antiEcho } : {}) };
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));

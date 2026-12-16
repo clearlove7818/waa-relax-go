@@ -1,7 +1,7 @@
 // Derived from Daimonia STC (MIT); style findings are review evidence, never rewrite instructions.
 import { readFileSync } from 'node:fs';
 import { issueAdvice } from './advice.mjs';
-import { asciiQuotePairs, segmentsFromCode, segmentsFromMarkdown, isCodeFile, isJsonFile } from './extract.mjs';
+import { asciiQuotePairs, maskChineseAsciiQuotes, segmentsFromCode, segmentsFromMarkdown, isCodeFile, isHtmlFile, isJsxFile, isJsonFile } from './extract.mjs';
 import { antiEchoCandidates, isRecordFile, isRecordHeading } from './anti-echo.mjs';
 import { compileRegister, registerHits, registerScope } from './register.mjs';
 import { parseSimpleYamlList } from './yaml.mjs';
@@ -38,15 +38,25 @@ const WRONG_QUOTES_CORNER = /[“”‘’]/g;
 const SENTENCE_SPLIT_RE = /[。！？；|\n]/;
 const USES_NIN_RE = /您/;
 const USES_NI_RE = /(?<!迷)你(?!们)/;
+const TOPIC_HEADING_HASH_RE = /^ {0,3}#{1,6}[ \t]+/;
+const TOPIC_HEADING_NUM_RE = /^[ \t]*(?:(?:[（(](?:\d+|[一二三四五六七八九十]+)[）)]|第[ \t]*(?:\d+|[一二三四五六七八九十]+)[ \t]*(?:部分|[章节篇])|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[.、)）])[ \t]*)+/;
+const TOPIC_HEADING_OBJECT_RE = /[\u4e00-\u9fffA-Za-z]/;
 const TOPIC_HEADING_VERB_RE = /^(?:优化|提升|改善)$/;
 const TOPIC_HEADING_TAIL_RE = /^(?:评估|计划|方案|指南|手册)(?:[ \t]+#+)?[ \t]*$/;
 const TOPIC_HEADING_CLAIM_RE = /(?:已|正在|显著|大幅|明显|全面|彻底|有效|成功|自动|持续|不断|进一步|如何|怎样|怎么)/;
-const ELLIPSIS_RE = /(?<=[\u4e00-\u9fff])[ \t]?(\.{3})(?![.\w])/g;
-const ELLIPSIS_ADVICE = {
-  title: '中文省略号宜用“……”',
-  reason: 'GB/T 15834 规范中文省略号为六点“……”，而非三个半角句点“...”。',
-  suggestion: '可编辑中文正文改为“……”；代码、命令参数、固定原话或英文缩写保持原样。',
-};
+const ELLIPSIS_RE = /(?<=[\u4e00-\u9fff])[ \t]?(\.{3})(?![.\w/>\]])/g;
+const SINGLE_CHINESE_QUOTES_RE = /(?<![A-Za-z0-9])'[^'\n]*[\u4e00-\u9fff][^'\n]*'(?![A-Za-z])/g;
+function ellipsisGuidance(corner) {
+  const [o, c] = corner ? ['「', '」'] : ['“', '”'];
+  return {
+    message: `中文正文中的省略号宜使用${o}……${c}而非${o}...${c}`,
+    advice: {
+      title: `中文省略号宜用${o}……${c}`,
+      reason: `GB/T 15834 规范中文省略号为六点${o}……${c}，而非三个半角句点${o}...${c}。`,
+      suggestion: `可编辑中文正文改为${o}……${c}；代码、命令参数、固定原话或英文缩写保持原样。`,
+    },
+  };
+}
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const blank = (s) => ' '.repeat(s.length);
@@ -147,7 +157,7 @@ export function detectProfile(path) {
 
 export function segmentsFor(path, text) {
   if (isJsonFile(path)) return [];
-  return isCodeFile(path) ? segmentsFromCode(text) : segmentsFromMarkdown(text);
+  return isCodeFile(path) ? segmentsFromCode(text, { jsx: isJsxFile(path), html: isHtmlFile(path) }) : segmentsFromMarkdown(text);
 }
 
 export function quoteStyle(style = 'relax-go', quotes = 'auto') {
@@ -206,12 +216,17 @@ function sentenceLength(sentence) {
 }
 
 function isTopicHeading(segment, profile, rule, match, index) {
-  return profile === 'for-document'
-    && Boolean(segment.markdownHeading)
-    && rule === 'G5'
-    && TOPIC_HEADING_VERB_RE.test(match)
+  if (profile !== 'for-document' || !segment.markdownHeading || rule !== 'G5' || !TOPIC_HEADING_VERB_RE.test(match)) {
+    return false;
+  }
+  const prefix = segment.text.slice(0, index);
+  const objectText = prefix
+    .replace(TOPIC_HEADING_HASH_RE, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(TOPIC_HEADING_NUM_RE, '');
+  return TOPIC_HEADING_OBJECT_RE.test(objectText)
     && TOPIC_HEADING_TAIL_RE.test(segment.text.slice(index + match.length))
-    && !TOPIC_HEADING_CLAIM_RE.test(segment.text.slice(0, index));
+    && !TOPIC_HEADING_CLAIM_RE.test(prefix);
 }
 
 /** Returns a sorted list of issues: { line, col, rule, level, message, match }. */
@@ -222,6 +237,7 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
   const chosenQuotes = quoteStyle(style, quotes);
   const wrongQuotes = chosenQuotes === 'curly' ? WRONG_QUOTES_CURLY : WRONG_QUOTES_CORNER;
   const quoteSuggestion = chosenQuotes === 'corner' ? '可编辑中文按当前约定使用「」和嵌套『』。' : '可编辑中文按当前约定使用“”和嵌套‘’。';
+  const ellipsis = ellipsisGuidance(chosenQuotes === 'corner' || (chosenQuotes === 'preserve' && style === 'tech-doc'));
 
   const add = (segment, index, rule, level, message, match, entry, advice, kind) => {
     const lexicon = entry
@@ -319,9 +335,13 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
       }
     }
     if (segment.text.includes('...')) {
+      const ellipsisBase = original.quotationText !== undefined
+        ? original.quotationText.replace(CHINESE_QUOTES_RE, blank)
+        : maskedText;
+      const ellipsisText = maskChineseAsciiQuotes(ellipsisBase).replace(SINGLE_CHINESE_QUOTES_RE, blank);
       scan(segment, ELLIPSIS_RE, (m) => {
-        add(original, m.index + m[0].length - 3, 'G17', 'warning', '中文正文中的省略号宜使用“……”而非“...”', '...', undefined, ELLIPSIS_ADVICE);
-      });
+        add(original, m.index + m[0].length - 3, 'G17', 'warning', ellipsis.message, '...', undefined, ellipsis.advice);
+      }, ellipsisText);
     }
     scan(original, G19_RE, (m) =>
       add(segment, m.index, 'G19', 'warning', '中文与英文、数字之间宜空一格', m[0]),

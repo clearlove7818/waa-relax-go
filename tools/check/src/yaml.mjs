@@ -63,13 +63,19 @@ export function parseSimpleYamlList(text, file = '<yaml>') {
       block = null;
     } else if (current && block === 'examples' && (m = line.match(/^    - before: (.+)$/))) {
       ensureCompleteExample();
-      current.examples.push({ before: m[1].trim() });
+      const value = m[1].trim();
+      if (BLOCK_SCALAR_RE.test(value)) throw new Error(`${file}:${lineNo} 不支持多行标量：${line}`);
+      current.examples.push({ before: value });
       pendingBeforeLine = lineNo;
     } else if (current && block === 'examples' && pendingBeforeLine && (m = line.match(/^      after: (.+)$/))) {
-      current.examples.at(-1).after = m[1].trim();
+      const value = m[1].trim();
+      if (BLOCK_SCALAR_RE.test(value)) throw new Error(`${file}:${lineNo} 不支持多行标量：${line}`);
+      current.examples.at(-1).after = value;
       pendingBeforeLine = 0;
     } else if (current && block === 'not_same_as' && (m = line.match(/^    ([^:\s]+): (.+)$/))) {
-      current.not_same_as[m[1]] = m[2].trim();
+      const value = m[2].trim();
+      if (BLOCK_SCALAR_RE.test(value)) throw new Error(`${file}:${lineNo} 不支持多行标量：${line}`);
+      current.not_same_as[m[1]] = value;
     } else {
       throw new Error(`${file}:${lineNo} 无法解析 YAML 行：${line}`);
     }
