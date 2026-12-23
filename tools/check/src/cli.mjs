@@ -2,7 +2,7 @@
 import { lstatSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve, parse, isAbsolute, sep } from 'node:path';
-import { lintText, loadDictionary, PROFILES, STYLES, QUOTES, quoteStyle } from './core.mjs';
+import { lintText, loadDictionary, PROFILES, STYLES, QUOTES, REGISTERS, quoteStyle } from './core.mjs';
 import { isCodeFile } from './extract.mjs';
 import { formatReport } from './report.mjs';
 import { antiEchoFingerprint, parseReviewDecisions, reviewAntiEcho } from './anti-echo.mjs';
@@ -11,7 +11,7 @@ import { antiEchoFingerprint, parseReviewDecisions, reviewAntiEcho } from './ant
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target']);
 const isTextFile = (path) => /\.(md|mdx|markdown|txt)$/i.test(path) || isCodeFile(path);
 
-export const checkHelp = (usage) => `用法：${usage} [选项] <文件或目录...>
+const checkHelp = (usage) => `用法：${usage} [选项] <文件或目录...>
   不给路径时读标准输入。
   给目录时，逐层检查其中的 Markdown、文本和代码文件，
   跳过以“.”开头的目录和 node_modules、dist、build 等目录。
@@ -22,8 +22,10 @@ export const checkHelp = (usage) => `用法：${usage} [选项] <文件或目录
                       代码文件用 for-web-dev（只查字符串和 JSX 文字），其余用 for-document
   --style <风格>     relax-go（默认弯引号）| tech-doc（直角引号与技术语境提示）
   --quotes <约定>    auto（按风格）| curly | corner | preserve（保留两类引号）
+  --register <范围>  auto（按场景与文件）| formal | interface | none（JSON 始终保护）
   --format <格式>    text（默认）或 markdown；Markdown 可保存为审查报告
   --json             输出 JSON，供程序或 Agent 读取
+  --jit              附带命中的不推荐或语体词条与动作辨析提示，退出码不变
   --max-errors <n>   错误超过 n 个时返回退出码 1，默认 0
   --no-warnings      只显示错误
   --anti-echo        有未复核的 G20 疑点时返回 1
@@ -36,53 +38,94 @@ Markdown 里含“✗”的行（规则文档里的反例）不检查。
 只读，无安装或改写功能。词表匹配与句长仅供语境复核；代码提取不代表渲染覆盖。`;
 
 function parseArgs(argv) {
-  const opts = { paths: [], json: false, maxErrors: 0, warnings: true, format: 'text', style: 'relax-go', quotes: 'auto' };
+  const opts = {
+    paths: [],
+    json: false,
+    jit: false,
+    maxErrors: 0,
+    warnings: true,
+    format: 'text',
+    style: 'relax-go',
+    quotes: 'auto',
+    register: 'auto',
+  };
   let pathsOnly = false;
+  const seen = new Set();
   const setError = (message) => {
     if (!opts.error) opts.error = message;
   };
-  const value = (flag, index) => {
-    const item = argv[index];
-    if (!item || item.startsWith('--')) setError(`${flag} 后面必须写有效值。`);
+  let i = 0;
+  const takeValue = (flag) => {
+    if (seen.has(flag)) setError(`选项不能重复指定：${flag}`);
+    seen.add(flag);
+    const item = argv[++i];
+    if (!item || !item.trim() || item.startsWith('--')) {
+      setError(`${flag} 后面必须写有效值。`);
+      return undefined;
+    }
     return item;
   };
-  for (let i = 0; i < argv.length; i += 1) {
+  for (; i < argv.length; i += 1) {
     const a = argv[i];
-    if (pathsOnly) { opts.paths.push(a); continue; }
+    if (pathsOnly) {
+      if (!a.trim()) setError('路径不能为空。');
+      else opts.paths.push(a);
+      continue;
+    }
     if (a === '--') { pathsOnly = true; continue; }
     if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--json') opts.json = true;
+    else if (a === '--jit') opts.jit = true;
     else if (a === '--no-warnings') opts.warnings = false;
     else if (a === '--anti-echo') opts.antiEcho = true;
     else if (a === '--review-decisions') {
-      opts.reviewDecisions = value(a, ++i);
-      if (!opts.reviewDecisions || opts.reviewDecisions.startsWith('--')) setError('--review-decisions 后面必须写文件路径。');
-    }
-    else if (a === '--profile') {
-      opts.profile = value(a, ++i);
-      if (!opts.profile) setError('--profile 后面必须写场景。');
-    }
-    else if (a === '--format') {
-      opts.format = value(a, ++i);
-      if (!['text', 'markdown'].includes(opts.format)) setError('--format 必须为 text 或 markdown。');
-    }
-    else if (a === '--style') opts.style = value(a, ++i);
-    else if (a === '--quotes') opts.quotes = value(a, ++i);
-    else if (a === '--max-errors') {
-      const raw = value(a, ++i);
-      const parsed = Number(raw);
-      if (!/^\d+$/.test(raw ?? '') || !Number.isSafeInteger(parsed) || parsed < 0) {
-        setError('--max-errors 必须为非负安全整数。');
+      const val = takeValue(a);
+      if (val !== undefined) opts.reviewDecisions = val;
+    } else if (a === '--profile') {
+      const val = takeValue(a);
+      if (val !== undefined) {
+        if (!PROFILES.includes(val)) setError(`未知场景：${val}。可选：${PROFILES.join('、')}`);
+        else opts.profile = val;
       }
-      opts.maxErrors = parsed;
-    }
-    else if (a.startsWith('-')) setError(`未知选项：${a}`);
+    } else if (a === '--format') {
+      const val = takeValue(a);
+      if (val !== undefined) {
+        if (!['text', 'markdown'].includes(val)) setError('--format 必须为 text 或 markdown。');
+        else opts.format = val;
+      }
+    } else if (a === '--style') {
+      const val = takeValue(a);
+      if (val !== undefined) {
+        if (!STYLES.includes(val)) setError(`未知风格：${val}。可选：${STYLES.join('、')}`);
+        else opts.style = val;
+      }
+    } else if (a === '--quotes') {
+      const val = takeValue(a);
+      if (val !== undefined) {
+        if (!QUOTES.includes(val)) setError(`未知引号约定：${val}。可选：${QUOTES.join('、')}`);
+        else opts.quotes = val;
+      }
+    } else if (a === '--register') {
+      const val = takeValue(a);
+      if (val !== undefined) {
+        if (!REGISTERS.includes(val)) setError(`未知语体检查范围：${val}。可选：${REGISTERS.join('、')}`);
+        else opts.register = val;
+      }
+    } else if (a === '--max-errors') {
+      const raw = takeValue(a);
+      if (raw !== undefined) {
+        const parsed = Number(raw);
+        if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < 0) {
+          setError('--max-errors 必须为非负安全整数。');
+        } else {
+          opts.maxErrors = parsed;
+        }
+      }
+    } else if (a.startsWith('-')) setError(`未知选项：${a}`);
+    else if (!a.trim()) setError('路径不能为空。');
     else opts.paths.push(a);
   }
-  if (!Number.isSafeInteger(opts.maxErrors) || opts.maxErrors < 0) setError('--max-errors 必须为非负安全整数。');
   if (opts.reviewDecisions && !opts.antiEcho) setError('--review-decisions 必须与 --anti-echo 一起使用。');
-  if (!STYLES.includes(opts.style)) setError(`未知风格：${opts.style}。可选：${STYLES.join('、')}`);
-  if (!QUOTES.includes(opts.quotes)) setError(`未知引号约定：${opts.quotes}。可选：${QUOTES.join('、')}`);
   return opts;
 }
 
@@ -147,15 +190,29 @@ function collectFiles(dir, out) {
   return out;
 }
 
+function mergeJitHints(target, next) {
+  if (!next) return;
+  for (const item of next.avoid) {
+    const key = `${item.avoid}\0${item.rule}`;
+    const prev = target.avoid.get(key);
+    if (prev) prev.count += item.count;
+    else target.avoid.set(key, { ...item });
+  }
+  for (const item of next.register) {
+    const prev = target.register.get(item.word);
+    if (prev) prev.count += item.count;
+    else target.register.set(item.word, { ...item });
+  }
+  for (const item of next.recommended) {
+    if (!target.recommended.has(item.word)) target.recommended.set(item.word, { ...item });
+  }
+}
+
 // Returns the exit code: 0 passed, 1 more errors than --max-errors, 2 bad arguments or paths.
 export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' } = {}) {
   const opts = parseArgs(argv);
   if (opts.error) {
     console.error(opts.error);
-    return 2;
-  }
-  if (opts.profile && !PROFILES.includes(opts.profile)) {
-    console.error(`未知场景：${opts.profile}。可选：${PROFILES.join('、')}`);
     return 2;
   }
   if (opts.help) {
@@ -169,6 +226,7 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
   let warnings = 0;
   const report = [];
   const chosenQuotes = quoteStyle(opts.style, opts.quotes);
+  const jitAgg = opts.jit ? { avoid: new Map(), register: new Map(), recommended: new Map() } : null;
 
   try {
     let sources;
@@ -201,8 +259,17 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
     // while still checking emptiness and read errors before emitting any report output.
     let hasNonEmpty = false;
     const processOne = (path, text) => {
-      if (text.trim()) hasNonEmpty = true;
-      const { profile, issues, extraction } = lintText(text, { path, profile: opts.profile, dictionary, style: opts.style, quotes: opts.quotes });
+      if (text.replace(/\0/g, '').trim()) hasNonEmpty = true;
+      const { profile, issues, extraction, jit } = lintText(text, {
+        path,
+        profile: opts.profile,
+        dictionary,
+        style: opts.style,
+        quotes: opts.quotes,
+        register: opts.register,
+        jit: opts.jit,
+      });
+      if (jitAgg) mergeJitHints(jitAgg, jit);
       const shown = opts.warnings ? issues : issues.filter((x) => x.level === 'error' || (opts.antiEcho && x.rule === 'G20'));
       for (const issue of issues) {
         if (issue.level === 'error') errors += 1;
@@ -237,7 +304,22 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
       );
     }
   }
-  const result = { style: opts.style, quotes: chosenQuotes, errors, warnings, files: report, ...(antiEcho ? { antiEcho } : {}) };
+  const jit = jitAgg
+    ? {
+        avoid: [...jitAgg.avoid.values()],
+        register: [...jitAgg.register.values()],
+        recommended: [...jitAgg.recommended.values()],
+      }
+    : undefined;
+  const result = {
+    style: opts.style,
+    quotes: chosenQuotes,
+    errors,
+    warnings,
+    files: report,
+    ...(antiEcho ? { antiEcho } : {}),
+    ...(jit ? { jit } : {}),
+  };
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {

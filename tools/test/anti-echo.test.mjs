@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { antiEchoFingerprint, isRecordFile } from '../check/src/anti-echo.mjs';
+import * as antiEchoModule from '../check/src/anti-echo.mjs';
+import { antiEchoCandidates, antiEchoFingerprint, isRecordFile, isRecordHeading } from '../check/src/anti-echo.mjs';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
 const source = '报价 100 元（不含税）。\n';
@@ -726,5 +727,265 @@ test('HISTORY_CORE handles subject-first change directives, prevents 已/了 fro
   for (const [text, profile] of mustCatch) {
     const r = report(w.run(['--json', '--profile', profile], text), 0);
     assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+  }
+});
+
+test('Anti-Echo exports surface and 7-tuple SHA-256 fingerprint parity stay locked (Mod-C)', () => {
+  assert.deepEqual(Object.keys(antiEchoModule).sort(), [
+    'antiEchoCandidates',
+    'antiEchoFingerprint',
+    'isRecordFile',
+    'isRecordHeading',
+    'parseReviewDecisions',
+    'reviewAntiEcho',
+  ]);
+  assert.equal('UI_ECHO_ADVICE' in antiEchoModule, false);
+  assert.equal('HISTORY_ADVICE' in antiEchoModule, false);
+
+  // issue.kind must never alter the 7-tuple fingerprint hash.
+  const baseIssue = { line: 3, col: 1, match: '2026-03-02 评审会定下', context: '2026-03-02 评审会定下灰度比例。' };
+  const fpWithoutKind = antiEchoFingerprint('docs\\spec.md', baseIssue, 'hash123');
+  const fpWithKind = antiEchoFingerprint('docs\\spec.md', { ...baseIssue, kind: 'history' }, 'hash123');
+  const expected = createHash('sha256')
+    .update(JSON.stringify(['docs/spec.md', 'hash123', '', 3, 1, baseIssue.context, baseIssue.match]))
+    .digest('hex');
+  assert.equal(fpWithoutKind, expected);
+  assert.equal(fpWithKind, expected);
+});
+
+test('HISTORY_CORE rawText pointer checks exempt backtick/quote/path/URL pointers without breaking lookbehinds or clause isolation (Mod-C #1)', (t) => {
+  const maskInline = (raw) => raw
+    .replace(/`[^`]+`/g, (s) => ' '.repeat(s.length))
+    .replace(/https?:\/\/[^\s。！？；;，,）)]+/g, (s) => ' '.repeat(s.length))
+    .replace(/\.\.?\/[^\s。！？；;，,）)]+/g, (s) => ' '.repeat(s.length))
+    .replace(/「[^」\n]*」|“[^”\n]*”/g, (s) => ' '.repeat(s.length));
+
+  const pointerCases = [
+    ['版本沿革：见 `CHANGELOG.md`。', 'for-document'],
+    ['版本沿革：见`CHANGELOG.md`。', 'for-document'],
+    ['版本沿革：参考 `README.md`。', 'for-document'],
+    ['版本沿革：见 `./UPGRADE.md`。', 'for-document'],
+    ['版本沿革：见 ./UPGRADE.md。', 'for-document'],
+    ['版本沿革：见 ../CHANGELOG.md。', 'for-document'],
+    ['版本沿革：见 https://example.com/changelog。', 'for-document'],
+    ['版本沿革：见 `https://example.com/changelog`。', 'for-document'],
+    ['版本沿革：参考 https://example.com/rfc。', 'for-document'],
+    ['版本沿革：参考 "README.md"。', 'for-document'],
+    ['版本沿革：参考「02-升级记录.md」。', 'for-document'],
+    ['版本沿革：见 `docs/变更记录.md`。', 'for-document'],
+    ['版本沿革：见 `tools/check/src/anti-echo.mjs`。', 'for-document'],
+    ['起因：见 `docs/adr/001.md`。', 'for-instruction-writing'],
+    // Semicolon/pipe inside masked inline code must not split the sentence prematurely before the pointer:
+    ['版本沿革：`a;b|c` 改动说明，见 `CHANGELOG.md`。', 'for-document'],
+    ['改动沿革：为了兼容旧接口调整了重试策略与超时窗口，见 `CHANGELOG.md`。', 'for-document'],
+  ];
+  for (const [rawText, profile] of pointerCases) {
+    const masked = maskInline(rawText);
+    assert.equal(masked.length, rawText.length, rawText);
+    const hits = antiEchoCandidates(masked, profile, { rawText }).filter((c) => c.kind === 'history');
+    assert.deepEqual(hits, [], `${profile}: ${rawText}`);
+  }
+
+  // Backward compatibility when rawText is omitted (defaults to text):
+  assert.deepEqual(antiEchoCandidates('版本沿革：见 ./UPGRADE.md。', 'for-document').filter((c) => c.kind === 'history'), []);
+  assert.equal(antiEchoCandidates('版本沿革：最初使用轮询。', 'for-document').filter((c) => c.kind === 'history').length, 1);
+
+  // Real clause boundaries, 见 negative lookbehinds, and non-pointer 参考 must still catch:
+  const mustCatchUnit = [
+    ['版本沿革：最初用轮询；详细说明见 `CHANGELOG.md`。', 'for-document'],
+    ['版本沿革：最初用轮询。详细说明参考 `README.md`。', 'for-document'],
+    ['起因：上线前未见 `CHANGELOG.md` 更新。', 'for-instruction-writing'],
+    ['起因：上线前没见 `error.log` 报错。', 'for-instruction-writing'],
+    ['起因：上线前不见 `README.md` 说明。', 'for-instruction-writing'],
+    ['起因：上线后屡见 `error.log` 报错。', 'for-instruction-writing'],
+    ['起因：上线前曾见 `error.log` 异常。', 'for-instruction-writing'],
+    ['历史背景：参考其他团队经验后调整。', 'for-document'],
+    ['历史背景：参考其他团队经验调整了config.yaml的默认值。', 'for-document'],
+    ['历史背景：参考 Node.js 社区方案后调整。', 'for-document'],
+    ['历史背景：参考 React/Vue 经验后调整。', 'for-document'],
+  ];
+  for (const [rawText, profile] of mustCatchUnit) {
+    const masked = maskInline(rawText);
+    const hits = antiEchoCandidates(masked, profile, { rawText }).filter((c) => c.kind === 'history');
+    assert.equal(hits.length, 1, `${profile}: ${rawText}`);
+  }
+
+  // CLI end-to-end check for unmasked quoted/filename pointer forms (backtick/URL/Chinese-quoted masking relies on B+D rawText wiring):
+  const w = workspace(t);
+  for (const text of ['版本沿革：参考 "README.md"。\n', '版本沿革：参考 README.md。\n']) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], text), 0);
+    assert.ok(r.files[0].extraction.segments >= 1, text);
+    assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], text);
+  }
+});
+
+test('HISTORY_CORE restores old-plan 支持/允许/自动 -> 后来改为 recall while preserving runtime exemptions (Mod-C #2)', (t) => {
+  const w = workspace(t);
+  const mustCatch = [
+    '原方案支持轮询，后来改为长连接。\n',
+    '原方案允许并发写入，后来改为单写队列。\n',
+    '原方案自动重连，现已改为手动触发。\n',
+    '原方案支持动态扩缩容，后来改为固定池。\n',
+  ];
+  const safe = [
+    '原方案支持按配置改为异步执行。\n',
+    '原方案在并发超限时自动改为降级模式。\n',
+    '原方案按配置改为异步执行。\n',
+    '原方案动态改为长连接。\n',
+    '原方案在运行期，动态改为降级模式。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of mustCatch) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+    }
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+});
+
+test('HISTORY_CORE catches open-vocabulary 定下 objects while blocking directional/temporal 下X compounds (Mod-C #3)', (t) => {
+  const w = workspace(t);
+  const mustCatch = [
+    '2026-03-02 评审会定下灰度比例。\n',
+    '2026-03-02 评审会定下重试次数。\n',
+    '架构评审定下冷启动指标。\n',
+    '2026-03-02 例会定下熔断口径与降级开关。\n',
+    '安全评审定下审计留存周期。\n',
+    '2026-03-02 评审会定下架构。\n',
+    '2026-03-02 评审会定下版本。\n',
+    '2026-03-02 评审会定下周期。\n',
+    '2026-03-02 评审会定下发布节奏。\n',
+  ];
+  const safe = [
+    '2026-03-02 评审会框定下游接口边界。\n',
+    '2026-03-02 评审会框定下周发布窗口。\n',
+    '2026-03-02 评审会框定下一步范围。\n',
+    '2026-03-02 评审会框定下方配置区域。\n',
+    '2026-03-02 评审会决定下沉公共逻辑。\n',
+    '2026-03-02 评审会商定下调超时阈值。\n',
+    '2026-03-02 评审会约定下放审批权限。\n',
+    '2026-03-02 评审会决定下架旧模板。\n',
+    '2026-03-02 评审会拟定下行带宽上限。\n',
+    '2026-03-02 评审会确定下季度交付目标。\n',
+    '2026-03-02 评审会制定下旬压测窗口。\n',
+  ];
+  for (const profile of ['for-document', 'for-instruction-writing']) {
+    for (const text of mustCatch) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, `${profile}: ${text}`);
+    }
+    for (const text of safe) {
+      const r = report(w.run(['--json', '--profile', profile], text), 0);
+      assert.ok(r.files[0].extraction.segments >= 1, `${profile}: ${text}`);
+      assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], `${profile}: ${text}`);
+    }
+  }
+});
+
+test('Tightened RECORD_HEADING_RE and RECORD_NAME_RE accurately separate records from technical docs/guides (Mod-C #4 & #5)', (t) => {
+  const recordHeadings = [
+    '变更记录与说明',
+    '版本历史一览',
+    '演进与防重踩记录',
+    '滚动演进简账',
+    '来源能力落点与演进台账',
+    '事故复盘',
+    '复盘报告',
+    '会议纪要',
+    '历史沿革',
+    '架构决策',
+    '决策记录',
+    '### Changelog',
+    '## History',
+    '## Postmortem',
+    '## Decisions',
+    '## ADR-001',
+    '## ADR-001: Switch to YAML',
+    '## Migration Log',
+    '## Migration Notes',
+    '## Release Notes',
+    '## 1. Changelog',
+    '## 2.3 Migration Notes',
+  ];
+  const nonRecordHeadings = [
+    '变更记录表设计',
+    '复盘方法',
+    '说明',
+    '参数说明',
+    '版本说明',
+    '如何自动更新说明文档',
+    '## 浏览器 History API',
+    '## Router History Mode',
+    '## Database Migration Rules',
+    '## Immigration Policy',
+    'History API',
+    'ADR Template',
+    'Postmortem Guide',
+    'Decision Matrix',
+    '复盘模板',
+    '系统日志',
+  ];
+  for (const heading of recordHeadings) {
+    assert.equal(isRecordHeading(heading), true, heading);
+  }
+  for (const heading of nonRecordHeadings) {
+    assert.equal(isRecordHeading(heading), false, heading);
+  }
+
+  const recordFiles = [
+    'CHANGELOG.md',
+    'UPGRADE.md',
+    'UPSTREAM-BASELINE.md',
+    'postmortem.md',
+    '02-升级记录.md',
+    '复盘.md',
+    'docs/变更记录.md',
+    'migration-log.md',
+    'decision-log.md',
+    'logs/2026-03-02.md',
+    'docs/adr/001.md',
+    'adr-001.md',
+    'adr-001-use-yaml.md',
+    'release-notes-v2.0.md',
+    '2026-03-02-postmortem.md',
+    '演进台账.md',
+  ];
+  const nonRecordFiles = [
+    'upgrade-guide.md',
+    'database-migration.md',
+    'adr-template.md',
+    'decisions-matrix.md',
+    'docs/复盘方法.md',
+    'docs/日志系统设计.md',
+    'AGENTS.md',
+    'SKILL.md',
+    'README.md',
+    'docs/adr/README.md',
+    'postmortem-template.md',
+    'migration-guide.md',
+    'history-api.md',
+    'docs/变更记录表设计.md',
+  ];
+  for (const path of recordFiles) {
+    assert.equal(isRecordFile(path), true, path);
+  }
+  for (const path of nonRecordFiles) {
+    assert.equal(isRecordFile(path), false, path);
+  }
+
+  // CLI heading scope integration: composite Chinese & numbered English record headings exempt, technical headings still flag.
+  const w = workspace(t);
+  for (const heading of ['变更记录与说明', '版本历史一览', '演进与防重踩记录', '滚动演进简账', '来源能力落点与演进台账', '1. Changelog', 'Release Notes']) {
+    const r = report(w.run(['--json'], `## ${heading}\n\n原方案采用轮询，现改为长连接。\n`), 0);
+    assert.ok(r.files[0].extraction.segments >= 1, heading);
+    assert.deepEqual(issuesFor(r, 'G20').filter((i) => i.kind === 'history'), [], heading);
+  }
+  for (const heading of ['浏览器 History API', 'Router History Mode', 'Database Migration Rules', 'Immigration Policy', '变更记录表设计', '复盘方法']) {
+    const r = report(w.run(['--json'], `## ${heading}\n\n原方案采用轮询，现改为长连接。\n`), 0);
+    assert.equal(issuesFor(r, 'G20').filter((i) => i.kind === 'history').length, 1, heading);
   }
 });

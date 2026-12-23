@@ -22,7 +22,7 @@ export function compileRegister(entries = [], scope) {
   if (!scope) return [];
   return entries
     .filter((entry) => scope === 'formal' || EVERY_SCOPE.has(entry.type))
-    .flatMap((entry) => entry.word.split(' / ').map((word) => ({ entry, word: word.trim() })))
+    .map((entry) => ({ entry, word: entry.word.trim() }))
     .sort((a, b) => b.word.length - a.word.length);
 }
 

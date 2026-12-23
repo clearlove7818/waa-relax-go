@@ -40,11 +40,26 @@ const SELF_CERTIFY = /已(?:确认|确保)(?:不含|不包含|不涉及|没有|�
 const PRODUCTION_TRADEOFF = /(?:本页|本页面|页面|界面|正文|文案|配图|插画|动画|视频)[^。！？；;\n|]{0,40}?[，,]\s*(?:没有|未)(?:添加|加入|使用|采用|引入)[^。！？；;\n|]{1,32}/g;
 const CHAT_RULE_REPORT = /(?:按|采用)\s*for[ -](?:web[ -]dev|chat|document|instruction[ -]writing)\s*(?:写|处理|审阅)/gi;
 
-export const UI_ECHO_ADVICE = '按 W9 三档判断：每次都要看的留在界面上，解释对象或口径的收进提示，复述控件、位置或内部制作意图的话删掉；无障碍与安全前提按需保留。';
-export const HISTORY_ADVICE = '按 G20 由上下文判断：若属现行规范或指令且读者照做时用不上，移至变更记录或提交说明；若本文件属复盘、ADR、变更记录或确需交代迁移背景，直接保留。';
+const UI_ECHO_ADVICE = '按 W9 三档判断：每次都要看的留在界面上，解释对象或口径的收进提示，复述控件、位置或内部制作意图的话删掉；无障碍与安全前提按需保留。';
+const HISTORY_ADVICE = '按 G20 由上下文判断：若属现行规范或指令且读者照做时用不上，移至变更记录或提交说明；若本文件属复盘、ADR、变更记录或确需交代迁移背景，直接保留。';
 
 // Narrow 15% deterministic tripwires for provenance/history leaked into active docs or instructions (85% stays in rules).
-const HISTORY_POINTER_RE = /(?:详见|另见|参见|移至|已迁至|归档于|链接见|(?<![常未没不意可遇罕少难偏洞真独浅先听看相再会拜接显屡曾])见(?:下文|上文|下(?:[表图方节页。，,.；;]|$)|附录|附表|附图|第|文档|链接|说明|提交|变更|更新|决策|复盘|记录|日志|表|图|《|[ \t]?(?:CHANGELOG|PR|Issue|\[))|参考(?:文档|链接|附录|提交|变更|记录|日志|《|[ \t]?\[))/i;
+const POINTER_OPEN = '(?:`+|["\'“‘「『<])?';
+const POINTER_DOC_EXT = '(?:md|markdown|mdx|txt|rst|adoc|log|ya?ml|json|pdf|docx?|html?)';
+const POINTER_CODE_EXT = '(?:mjs|cjs|ts|tsx|jsx|py|go|rs|sh|sql|toml|ini|cfg|conf)';
+const POINTER_REF = [
+  `${POINTER_OPEN}https?://[^\\s\`"'”’」』<>。！？；;，,）)]+`,
+  `${POINTER_OPEN}\\.{1,2}/[^\\s\`"'”’」』<>。！？；;，,）)]+`,
+  `${POINTER_OPEN}(?:[A-Za-z0-9_.-]+/[^\\s\`"'”’」』<>。！？；;，,）)]+|[A-Za-z0-9_.-]+)\\.${POINTER_DOC_EXT}(?![A-Za-z0-9_])`,
+  `\`+[^\`\\s。！？；;，,]{1,80}(?:/[^\`\\s。！？；;，,]+\\.[A-Za-z][A-Za-z0-9]{0,5}|\\.(?:${POINTER_DOC_EXT}|${POINTER_CODE_EXT}))\`+`,
+  `["'“‘「『][^"'”’」』\\s。！？；;，,]{1,80}\\.${POINTER_DOC_EXT}["'”’」』]`,
+  `${POINTER_OPEN}(?:CHANGELOG|PR|Issues?|ADR[-_ ]?\\d+|RFC[-_ ]?\\d+)(?![A-Za-z])`,
+  '\\[',
+].join('|');
+const HISTORY_POINTER_RE = new RegExp(
+  `(?:详见|另见|参见|移至|已迁至|归档于|链接见|(?<![常未没不意可遇罕少难偏洞真独浅先听看相再会拜接显屡曾])见(?:下文|上文|下(?:[表图方节页。，,.；;]|$)|附录|附表|附图|第|文档|链接|说明|提交|变更|更新|决策|复盘|记录|日志|表|图|《|[ \\t]*(?:${POINTER_REF}))|参考(?:文档|链接|附录|提交|变更|记录|日志|《|[ \\t]*(?:${POINTER_REF})))`,
+  'i',
+);
 const HISTORY_SENT_BOUND_RE = /[。！？；;\n|]/;
 const HISTORY_CLAUSE_BOUND_RE = /[。！？；;，,（(\n|]/;
 const HISTORY_DEADLINE_RE = /截止|截至|结束后[，,]?\s*(?:由|再|进行|可|方可|才)/;
@@ -69,9 +84,9 @@ const clauseBounds = (text, start, end, boundRe) => {
   while (hi < text.length && !boundRe.test(text[hi])) hi += 1;
   return [lo, hi];
 };
-const notPointerClause = (text, m) => {
+const notPointerClause = (text, m, rawText = text) => {
   const [lo, hi] = clauseBounds(text, m.index, m.index, HISTORY_SENT_BOUND_RE);
-  return !HISTORY_POINTER_RE.test(text.slice(lo, hi));
+  return !HISTORY_POINTER_RE.test(rawText.slice(lo, hi)) && !HISTORY_POINTER_RE.test(text.slice(lo, hi));
 };
 const isPastDecisionMatch = (text, m) => {
   const start = m.index;
@@ -118,26 +133,38 @@ const isPastChangeMatch = (text, m) => {
     && !hasNonPastDisposal
     && !HISTORY_BEFORE_RE.test(verbClauseBefore)
     && !HISTORY_CONDITIONAL_OPENER_RE.test(sentBefore)
-    && !HISTORY_CHANGE_RUNTIME_RE.test(m[0])
+    && !HISTORY_CHANGE_RUNTIME_RE.test(verbClauseBefore)
     && !HISTORY_CHANGE_IMPERATIVE_RE.test(m[0]);
 };
 const HISTORY_GENERAL_HINT = /(?:改动沿革|版本沿革|历史背景|拍板|敲定|定下|原方案|改为|改成|改由|换为|换成)/;
 const HISTORY_INST_HINT = /(?:起因|事故经过)/;
 const HISTORY_GENERAL_PATTERNS = [
   [/(?<=^|[\s（(>*_，,。；;])(?:改动沿革|版本沿革|历史背景)(?:\*\*|__)?(?:[：:]|是)[^。！？；;\n]{0,28}[。！？]?/g, notPointerClause],
-  [/(?:评审会|复盘会|讨论会|例会|团队讨论|上次讨论|架构评审|安全评审|产品讨论|20\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}\s*[日号]?)?)[^。！？；;\n|]{0,16}?(?:拍板|敲定|(?<![确设指规锁认决拟判鉴标圈核商约议制固稳划界选绑限评既暂测断假预法额锚特恒肯否必一不未待原搞排初厘]|(?<!评)审)定下(?=(?:来|了|的|过|后|方案|规则|边界|架构|口径|标准|接口|结论|策略|方向|目标|范围|路线|选型|设计|机制|流程|规范|约定|原则|基线|版本|协议|格式|阈值|配额|时间|日期|周期|节奏|清单|名单|人选|分工|预算|价格|报价|结构|模式|路径|命名|目录|文档|计划|排期|要求|条件|底线|红线|此|这|该|新|旧|最终|默认|统一|改(?:为|成|由)|换(?:为|成)|采用|使用|保留|取消|删除|关闭|开启|以|为|由|按|从|将|把|每|只|仅|先|不)))/g, isPastDecisionMatch],
+  [/(?:评审会|复盘会|讨论会|例会|团队讨论|上次讨论|架构评审|安全评审|产品讨论|20\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}\s*[日号]?)?)[^。！？；;\n|]{0,16}?(?:拍板|敲定|(?<![确设指规锁认决拟判鉴标圈核商约议制固稳划界选绑限评既暂测断假预法额锚特恒肯否必一不未待原搞排初厘]|(?<!评)审)定下(?!(?:一步|一阶段|一轮|一版|一期|一代|一页|一项|周(?!期)|月(?!度)|半年|季度|旬|午|期(?!限)|版(?!本)|阶段|线(?![上索])|限(?![制额])|游|列(?!表)|次(?!数)|发(?![布版])|属|级|方(?![案向式方针])|辖|载|沉|调(?![用度研查])|放(?![行弃])|架(?!构)|钻|行(?![业为动]))))/g, isPastDecisionMatch],
   [/原方案[^。！？；;\n|]{0,32}?(?:后来|现已?|现在|已)?(?:改成|改为|改由|换成|换为)/g, isPastChangeMatch],
   [/(?:先前|此前|早先|最初|旧版|上一版|原先|以前(?![置端者台提景辈驱缀述文期线后导项页]))[^。！？；;\n|]{0,28}?(?:后来|(?<![出发实复体表展呈重再隐涌浮闪提返兑变折套贴取收付存领显具突乍频])(?:现已|现在|现))(?:改成|改为|改由|换成|换为)/g, isPastChangeMatch],
 ];
 const HISTORY_INST_PATTERN = /(?<=^|[\s（(>*_，,。；;])(?:起因|事故经过)(?:\*\*|__)?(?:[：:]|是)[^。！？；;\n]{0,28}[。！？]?/g;
 const HISTORY_MESSAGE = '疑似在正文交代拍板或旧方案沿革（极窄下限提示）';
 
+const RECORD_FILE_PREFIX = '(?:(?:\\d{4}[-_.]\\d{2}(?:[-_.]\\d{2})?|\\d{1,8})[-_. ])?';
+const RECORD_FILE_SUFFIX = '(?:[-_. ](?:v?\\d[\\d.-]*|zh|en|cn))*';
 const RECORD_NAME_RE = new RegExp([
-  '(?:^|[-_. ])(?:decisions|decision[-_ ](?:log|records?)|change[-_ ]?logs?|backlogs?|work[-_ ]?logs?|postmortems?|upgrade|migrations?|adr)(?=[-_. ]|$)',
-  '(?:^|[-_. ])(?:history|release[-_ ]?notes|minutes|retro|retrospective|journal|log)(?:[-_. ](?:v?\\d[\\d.]*|zh|en|cn))*\\.\\w+$',
-  '(?:决策记录|决定记录|拍板记录|变更记录|变更日志|更新日志|修订记录|升级记录|迁移记录|迭代记录|版本记录|纪要|复盘|工作记录|日志)(?=[-_. （(]|$)',
+  `^${RECORD_FILE_PREFIX}(?:change[-_ ]?logs?|upgrade(?:[-_ ](?:logs?|notes|history))?|upstream[-_ ]baseline|release[-_ ]?notes|(?:revision[-_ ]?)?history|decisions|decision[-_ ](?:logs?|records?)|backlogs?|work[-_ ]?logs?|post[-_ ]?mortems?|migration[-_ ](?:logs?|notes|history)|adrs?|adr[-_ ]\\d+(?:[-_ ][\\w-]+)?|(?:meeting[-_ ])?minutes|retros?|retrospectives?|journal|logs?)${RECORD_FILE_SUFFIX}(?:\\.\\w+)?$`,
+  `^${RECORD_FILE_PREFIX}(?:(?:决策|决定|拍板|变更|更新|修订|改动|升级|迁移|迭代|版本|工作|演进|会议|架构决策)(?:[与及和][\\u4e00-\\u9fff]{1,6})?(?:记录|日志|历史|沿革|台账|简账)|历史沿革|架构决策|(?:事故|上线|项目|版本|故障|季度|年度|迭代)?复盘(?:报告|总结|记录)?|(?:会议|评审|例会|讨论)?纪要|(?:工作|每日|值班|开发|运维)?日志)(?:[-_. ](?:v?\\d[\\d.-]*|zh|en|cn)|[（(][^）)\\n]{1,24}[）)])*(?:\\.\\w+)?$`,
 ].join('|'), 'i');
-const RECORD_HEADING_RE = /(?:(?:变更|更新|修订|改动|版本|决策|拍板|升级|迁移)(?:记录|日志|历史|沿革)|历史沿革|架构决策|复盘(?:报告|总结)?|会议纪要|纪要)(?![\u4e00-\u9fff])|\b(?:change[-_ ]?logs?|release[-_ ]?notes|revision[-_ ]?history|history|adrs?|decisions|decision[-_ ]?(?:log|records?)|post[- ]?mortems?|migration[-_ ]?(?:logs?|history|notes))\b/i;
+const RECORD_HEADING_NUM_PREFIX = '(?:[（(](?:\\d+|[一二三四五六七八九十]+)[）)][ \\t]*|(?:\\d+(?:\\.\\d+)*|[一二三四五六七八九十]+)(?:[.、)）：:][ \\t]*|[ \\t]+(?:[-–—:：][ \\t]*)?)|第[ \\t]*(?:\\d+|[一二三四五六七八九十]+)[ \\t]*(?:部分|[章节篇])[ \\t]*)?';
+const RECORD_HEADING_RE = new RegExp([
+  '^(?!.*(?:如何|怎么|怎样|为什么|为何|什么是|什么叫)).*(?:(?:变更|更新|修订|改动|版本|决策|拍板|升级|迁移|演进|迭代)(?:[与及和、/][\\u4e00-\\u9fffA-Za-z0-9]{1,8})?(?:记录|日志|历史|沿革|台账|简账)|历史沿革|架构决策(?:记录)?|复盘|纪要)(?:[与及和、/][ \\t]*(?:说明|备注|摘要|总结|报告|一览|概览|清单|记录|台账|归档))?(?:报告|总结|记录|纪要|一览|概览|总览|汇总|清单|摘要|明细|归档){0,2}(?:[ \\t]*[（(][^）)\\n]{1,32}[）)])?(?:[ \\t]*[·/|｜][ \\t]*(?:change[-_ ]?logs?|release[-_ ]?notes|(?:revision[-_ ]?)?history|post[-_ ]?mortems?|decisions|adrs?))?$',
+  `^${RECORD_HEADING_NUM_PREFIX}(?:change[-_ ]?logs?|release[-_ ]?notes|(?:revision|change|version)[-_ ]?history|history|adrs?|adr[-_ ]?\\d+(?:[ \\t:：—–-].*)?|(?:architectur(?:e|al)[-_ ]+)?(?:decisions|decision[-_ ]?(?:logs?|records?))|post[-_ ]?mortems?|migration[-_ ]?(?:logs?|history|notes)|upgrade[-_ ]?(?:logs?|history|notes)|retrospectives?)(?:[ \\t]*[（(][^）)\\n]{1,32}[）)])?$`,
+].join('|'), 'i');
+const normalizeHeading = (text) => String(text)
+  .trim()
+  .replace(/^#{1,6}[ \t]+/, '')
+  .replace(/[ \t]+#+$/, '')
+  .trim()
+  .replace(/^(\*\*|__)(.+)\1$/, '$2')
+  .trim();
 
 export function isRecordFile(filePath) {
   const parts = String(filePath).split(/[\\/]/).filter((p) => p && p !== '.');
@@ -146,16 +173,16 @@ export function isRecordFile(filePath) {
   return RECORD_NAME_RE.test(name) || parts.some((p) => /^(?:logs?|adrs?|daily_log)$/i.test(p));
 }
 
-export const isRecordHeading = (text) => RECORD_HEADING_RE.test(text);
+export const isRecordHeading = (text) => RECORD_HEADING_RE.test(normalizeHeading(text));
 
 // These patterns identify review candidates. Necessity depends on the reader and task.
-export function antiEchoCandidates(text, profile, { record = false } = {}) {
+export function antiEchoCandidates(text, profile, { record = false, rawText = text } = {}) {
   const found = [];
   const scan = (pattern, message, suggestion, kind, matchGuard) => {
     pattern.lastIndex = 0;
     let m;
     while ((m = pattern.exec(text))) {
-      if (matchGuard && !matchGuard(text, m)) continue;
+      if (matchGuard && !matchGuard(text, m, rawText)) continue;
       const start = m.index;
       const end = start + m[0].length;
       if (found.some((f) => start < f.index + f.match.length && end > f.index)) continue;
