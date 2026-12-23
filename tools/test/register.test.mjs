@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadDictionary } from '../check/src/core.mjs';
+import { lintText, loadDictionary } from '../check/src/core.mjs';
 import { compileRegister, registerHits } from '../check/src/register.mjs';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
@@ -126,4 +126,57 @@ test('for-web-dev distinguishes formal pages from code interface strings, and JS
     assert.deepEqual(json.files[0].extraction, { kind: 'protected-json', segments: 0, rendered: false });
     assert.equal(issuesFor(json, 'G23').length, 0);
   }
+});
+
+test('compileRegister trims single words without splitting on slash delimiters', () => {
+  const compiled = compileRegister([
+    { word: '  买  ', type: '口语', why: 'w', use: 'u' },
+    { word: '甲 / 乙', type: '比喻', why: 'w', use: 'u' },
+  ], 'formal');
+  assert.deepEqual(compiled.map((item) => item.word), ['甲 / 乙', '买']);
+  const iface = compileRegister([
+    { word: '  买  ', type: '口语', why: 'w', use: 'u' },
+    { word: '甲 / 乙', type: '比喻', why: 'w', use: 'u' },
+  ], 'interface');
+  assert.deepEqual(iface.map((item) => item.word), ['甲 / 乙']);
+});
+
+test('--register overrides G23 scope in a single pass while keeping JSON always protected', (t) => {
+  const w = workspace(t);
+  w.write('App.tsx', 'const a = "全部一起买，再来一单，多少钱";\nconst b = "先补信任底子，文案要接地气";\n');
+  w.write('doc.md', '全部一起买，先补信任底子，文案要接地气。\n');
+  w.write('locale.json', '{"buy":"全部一起买","tip":"先补信任底子"}\n');
+
+  // Single-pass --register formal on code keeps for-web-dev profile while catching spoken + slang/metaphor G23:
+  const tsxFormal = report(w.run(['--json', '--register', 'formal', 'App.tsx']));
+  assert.equal(tsxFormal.files[0].profile, 'for-web-dev');
+  assert.deepEqual(issuesFor(tsxFormal, 'G23').map((i) => i.match), ['买', '再来', '多少钱', '底子', '接地气']);
+
+  // --register interface on formal document catches slang/metaphor only:
+  const docInterface = report(w.run(['--json', '--register', 'interface', 'doc.md']));
+  assert.equal(docInterface.files[0].profile, 'for-document');
+  assert.deepEqual(issuesFor(docInterface, 'G23').map((i) => i.match), ['底子', '接地气']);
+
+  // --register none disables G23 completely:
+  const docNone = report(w.run(['--json', '--register', 'none', 'doc.md']));
+  assert.equal(docNone.files[0].extraction.segments, 1);
+  assert.equal(issuesFor(docNone, 'G23').length, 0);
+
+  // --register formal enables G23 even on for-chat / for-instruction-writing:
+  for (const profile of ['for-chat', 'for-instruction-writing']) {
+    const r = report(w.run(['--json', '--profile', profile, '--register', 'formal'], '全部一起买，先补信任底子。\n'));
+    assert.deepEqual(issuesFor(r, 'G23').map((i) => i.match), ['买', '底子'], profile);
+  }
+
+  // JSON stays protected-json regardless of --register override (CLI and lintText):
+  for (const reg of ['formal', 'interface', 'none', 'auto']) {
+    const jsonCli = report(w.run(['--json', '--register', reg, 'locale.json']));
+    assert.deepEqual(jsonCli.files[0].extraction, { kind: 'protected-json', segments: 0, rendered: false });
+    assert.equal(issuesFor(jsonCli, 'G23').length, 0, reg);
+    const jsonApi = lintText('{"buy":"全部一起买","tip":"先补信任底子"}\n', { path: 'locale.json', register: reg });
+    assert.deepEqual(jsonApi.extraction, { kind: 'protected-json', segments: 0, rendered: false });
+    assert.equal(jsonApi.issues.length, 0, reg);
+  }
+
+  assert.throws(() => lintText('保存。', { register: 'invalid' }), /未知语体检查范围/);
 });

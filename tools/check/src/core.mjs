@@ -1,7 +1,7 @@
 // Derived from Daimonia STC (MIT); style findings are review evidence, never rewrite instructions.
 import { readFileSync } from 'node:fs';
-import { issueAdvice } from './advice.mjs';
-import { asciiQuotePairs, maskChineseAsciiQuotes, segmentsFromCode, segmentsFromMarkdown, isCodeFile, isHtmlFile, isJsxFile, isJsonFile } from './extract.mjs';
+import { buildJitHints, issueAdvice } from './advice.mjs';
+import { asciiQuotePairs, segmentsFromCode, segmentsFromMarkdown, isCodeFile, isHtmlFile, isJsxFile, isJsonFile } from './extract.mjs';
 import { antiEchoCandidates, isRecordFile, isRecordHeading } from './anti-echo.mjs';
 import { compileRegister, registerHits, registerScope } from './register.mjs';
 import { parseSimpleYamlList } from './yaml.mjs';
@@ -9,6 +9,7 @@ import { parseSimpleYamlList } from './yaml.mjs';
 export const PROFILES = ['for-chat', 'for-document', 'for-web-dev', 'for-instruction-writing'];
 export const STYLES = ['relax-go', 'tech-doc'];
 export const QUOTES = ['auto', 'curly', 'corner', 'preserve'];
+export const REGISTERS = ['auto', 'formal', 'interface', 'none'];
 
 const TYPE_RULE = {
   虚动词: 'G4',
@@ -27,7 +28,7 @@ const TYPE_RULE = {
 const MAX_SENTENCE = 40;
 const CJK = '\\u4e00-\\u9fff';
 const HAS_CJK = new RegExp(`[${CJK}]`);
-const G19_RE = new RegExp(`[${CJK}][A-Za-z0-9]|[A-Za-z0-9][${CJK}]`, 'g');
+const G19_RE = new RegExp(`[${CJK}](?=[A-Za-z0-9])|[A-Za-z0-9](?=[${CJK}])`, 'g');
 const CHINESE_QUOTES_RE = /“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』/g;
 const W1_RE = /他们|她们|它们|咱们|(?<!其)[他她它](?!们)/g;
 const D1_RE = /(?<!其)[他她它]们?/g;
@@ -39,13 +40,15 @@ const SENTENCE_SPLIT_RE = /[。！？；|\n]/;
 const USES_NIN_RE = /您/;
 const USES_NI_RE = /(?<!迷)你(?!们)/;
 const TOPIC_HEADING_HASH_RE = /^ {0,3}#{1,6}[ \t]+/;
-const TOPIC_HEADING_NUM_RE = /^[ \t]*(?:(?:[（(](?:\d+|[一二三四五六七八九十]+)[）)]|第[ \t]*(?:\d+|[一二三四五六七八九十]+)[ \t]*(?:部分|[章节篇])|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[.、)）])[ \t]*)+/;
+const TOPIC_HEADING_NUM_RE = /^[ \t]*(?:(?:[（(](?:\d+|[一二三四五六七八九十]+)[）)]|第[ \t]*(?:\d+|[一二三四五六七八九十]+)[ \t]*(?:部分|[章节篇])|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[.、)）])[ \t]*|(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[ \t]+)+/;
 const TOPIC_HEADING_OBJECT_RE = /[\u4e00-\u9fffA-Za-z]/;
 const TOPIC_HEADING_VERB_RE = /^(?:优化|提升|改善)$/;
 const TOPIC_HEADING_TAIL_RE = /^(?:评估|计划|方案|指南|手册)(?:[ \t]+#+)?[ \t]*$/;
 const TOPIC_HEADING_CLAIM_RE = /(?:已|正在|显著|大幅|明显|全面|彻底|有效|成功|自动|持续|不断|进一步|如何|怎样|怎么)/;
 const ELLIPSIS_RE = /(?<=[\u4e00-\u9fff])[ \t]?(\.{3})(?![.\w/>\]])/g;
-const SINGLE_CHINESE_QUOTES_RE = /(?<![A-Za-z0-9])'[^'\n]*[\u4e00-\u9fff][^'\n]*'(?![A-Za-z])/g;
+const ALNUM_RE = /[A-Za-z0-9]/;
+const ASCII_LETTER_RE = /[A-Za-z]/;
+
 function ellipsisGuidance(corner) {
   const [o, c] = corner ? ['「', '」'] : ['“', '”'];
   return {
@@ -61,12 +64,67 @@ function ellipsisGuidance(corner) {
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const blank = (s) => ' '.repeat(s.length);
 
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+function maskCjkPairs(text, pairs) {
+  if (!pairs?.length) return text;
+  let out = '';
+  let last = 0;
+  for (const pair of pairs) {
+    if (HAS_CJK.test(pair.text)) {
+      out += text.slice(last, pair.index) + blank(pair.text);
+      last = pair.index + pair.text.length;
+    }
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
+function maskChineseSingleQuotes(text) {
+  if (!text.includes("'")) return text;
+  const lines = text.split('\n');
+  let changed = false;
+  for (let li = 0; li < lines.length; li += 1) {
+    const line = lines[li];
+    if (!line.includes("'")) continue;
+    let open = -1;
+    let out = '';
+    let last = 0;
+    for (let i = 0; i < line.length; i += 1) {
+      if (line[i] !== "'") continue;
+      const prevAlnum = i > 0 && ALNUM_RE.test(line[i - 1]);
+      const nextLetter = i + 1 < line.length && ASCII_LETTER_RE.test(line[i + 1]);
+      if (open === -1) {
+        if (!prevAlnum) open = i;
+      } else {
+        if (prevAlnum && nextLetter) continue;
+        const span = line.slice(open, i + 1);
+        if (HAS_CJK.test(span)) {
+          out += line.slice(last, open) + blank(span);
+          last = i + 1;
+        }
+        open = -1;
+      }
+    }
+    if (last > 0) {
+      lines[li] = out + line.slice(last);
+      changed = true;
+    }
+  }
+  return changed ? lines.join('\n') : text;
+}
+
 const avoidCompileCache = new WeakMap();
 const registerCompileCache = new WeakMap();
 
 const readDictionaryYaml = (name) => {
   const url = new URL(`../../../dictionary/${name}.yaml`, import.meta.url);
-  return parseSimpleYamlList(readFileSync(url, 'utf8'), `dictionary/${name}.yaml`);
+  return deepFreeze(parseSimpleYamlList(readFileSync(url, 'utf8'), `dictionary/${name}.yaml`));
 };
 
 export function loadDictionary() {
@@ -148,32 +206,20 @@ function getCompiledRegister(registerList, scope) {
   return compiled;
 }
 
-export function detectProfile(path) {
+function detectProfile(path) {
   const base = path.split(/[\\/]/).pop() ?? '';
   if (/^(AGENTS|CLAUDE|SKILL)\.md$/i.test(base)) return 'for-instruction-writing';
   if (isCodeFile(base)) return 'for-web-dev';
   return 'for-document';
 }
 
-export function segmentsFor(path, text) {
+function segmentsFor(path, text) {
   if (isJsonFile(path)) return [];
   return isCodeFile(path) ? segmentsFromCode(text, { jsx: isJsxFile(path), html: isHtmlFile(path) }) : segmentsFromMarkdown(text);
 }
 
 export function quoteStyle(style = 'relax-go', quotes = 'auto') {
   return quotes === 'auto' ? (style === 'tech-doc' ? 'corner' : 'curly') : quotes;
-}
-
-function contextAdvice(rule, entry, style) {
-  const lead = style === 'tech-doc' ? '技术语境提示：' : '语境提示：';
-  const suggestion = rule === 'G4'
-    ? '确属虚动词结构时，直接写动词并保留对象和主体。'
-    : `核对语境后，可参考：${entry.use}。`;
-  return {
-    title: style === 'tech-doc' ? '技术语境中的用词待确认' : '用词或主体需结合语境确认',
-    reason: `${lead}${entry.why}。关键词匹配不能证明本句含义或错误。`,
-    suggestion,
-  };
 }
 
 function locate(segment, index) {
@@ -215,22 +261,23 @@ function sentenceLength(sentence) {
   return count;
 }
 
-function isTopicHeading(segment, profile, rule, match, index) {
+function isTopicHeading(original, segment, profile, rule, match, index) {
   if (profile !== 'for-document' || !segment.markdownHeading || rule !== 'G5' || !TOPIC_HEADING_VERB_RE.test(match)) {
     return false;
   }
-  const prefix = segment.text.slice(0, index);
-  const objectText = prefix
+  const rawPrefix = (original.rawText ?? original.text).slice(0, index);
+  const objectText = rawPrefix
     .replace(TOPIC_HEADING_HASH_RE, '')
     .replace(/<[^>]*>/g, '')
+    .replace(/`/g, '')
     .replace(TOPIC_HEADING_NUM_RE, '');
   return TOPIC_HEADING_OBJECT_RE.test(objectText)
     && TOPIC_HEADING_TAIL_RE.test(segment.text.slice(index + match.length))
-    && !TOPIC_HEADING_CLAIM_RE.test(prefix);
+    && !TOPIC_HEADING_CLAIM_RE.test(objectText);
 }
 
 /** Returns a sorted list of issues: { line, col, rule, level, message, match }. */
-export function lintSegments(segments, profile, dictionary, { style = 'relax-go', quotes = 'auto', register = registerScope(profile), record = false } = {}) {
+function lintSegments(segments, profile, dictionary, { style = 'relax-go', quotes = 'auto', register = registerScope(profile), record = false } = {}) {
   const issues = [];
   const { literalRe, literalMap, specials } = compileAvoidForProfile(dictionary.avoid, profile);
   const registerWords = getCompiledRegister(dictionary.register, register);
@@ -245,7 +292,7 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
       : undefined;
     const resolvedAdvice = advice && advice.title !== undefined && advice.reason !== undefined && advice.suggestion !== undefined
       ? advice
-      : { ...issueAdvice(rule, message, entry, match), ...(advice ?? {}) };
+      : { ...issueAdvice(rule, message, entry, match, { style }), ...(advice ?? {}) };
     issues.push({
       ...locate(segment, index), rule, level, message, match,
       ...resolvedAdvice,
@@ -266,28 +313,34 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
     // Both Chinese quote families protect mentions; selected typography is checked separately.
     const maskedText = original.text.replace(CHINESE_QUOTES_RE, blank);
     const segment = { ...original, text: maskedText };
+    const quoteSource = original.quotationText ?? original.text;
+    const quotePairs = quoteSource.includes('"') ? asciiQuotePairs(quoteSource) : null;
+    let maskedQuoteText;
+    const getMaskedQuoteText = () => {
+      if (maskedQuoteText === undefined) {
+        maskedQuoteText = original.quotationText !== undefined
+          ? original.quotationText.replace(CHINESE_QUOTES_RE, blank)
+          : maskedText;
+      }
+      return maskedQuoteText;
+    };
 
     if (literalRe) {
       scan(segment, literalRe, (m) => {
         const { entry, rule } = literalMap.get(m[0]);
-        if (isTopicHeading(segment, profile, rule, m[0], m.index)) return;
-        add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`,
-          m[0], entry, contextAdvice(rule, entry, style));
+        if (isTopicHeading(original, segment, profile, rule, m[0], m.index)) return;
+        add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`, m[0], entry);
       });
     }
     for (const { entry, rule, pattern } of specials) {
       scan(segment, pattern, (m) =>
-        add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`,
-          m[0], entry, contextAdvice(rule, entry, style)),
+        add(segment, m.index, rule, 'warning', `${entry.type}：${entry.why}。请核对语境，参考写法：${entry.use}`, m[0], entry),
       );
     }
 
     if (registerWords.length) {
       // Pass quotationText (HTML attribute quotes already masked) with Chinese quotes masked so G23 checks HTML attribute prose.
-      const regText = original.quotationText !== undefined
-        ? original.quotationText.replace(CHINESE_QUOTES_RE, blank)
-        : maskedText;
-      for (const hit of registerHits(regText, registerWords, { chineseQuotesMasked: true })) {
+      for (const hit of registerHits(getMaskedQuoteText(), registerWords, { chineseQuotesMasked: true })) {
         add(segment, hit.index, 'G23', 'warning', `${hit.entry.type}：${hit.entry.why}。推荐写法：${hit.entry.use}`, hit.match, hit.entry);
       }
     }
@@ -314,7 +367,7 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
     }
 
     const inRecord = record || Boolean(original.headings?.some(isRecordHeading));
-    for (const candidate of antiEchoCandidates(segment.text, profile, { record: inRecord })) {
+    for (const candidate of antiEchoCandidates(segment.text, profile, { record: inRecord, rawText: original.rawText ?? original.text })) {
       add(segment, candidate.index, 'G20', 'warning', candidate.message, candidate.match,
         undefined, candidate.suggestion ? { suggestion: candidate.suggestion } : undefined, candidate.kind);
     }
@@ -325,9 +378,8 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
           { title: '引号与选定约定不一致', reason: '这是显式选择的排版约定，不是普遍语言错误。', suggestion: quoteSuggestion + '固定引文保持原样，可用 --quotes preserve 单独复核。' }),
       );
     }
-    const quoteSource = original.quotationText ?? original.text;
-    if (quoteSource.includes('"')) {
-      for (const pair of asciiQuotePairs(quoteSource)) {
+    if (quotePairs) {
+      for (const pair of quotePairs) {
         if (HAS_CJK.test(pair.text)) {
           add(original, pair.index, 'G17', 'warning', '可编辑中文中的直引号需按项目与引用约定确认', pair.text, undefined,
             { title: '中文直引号待确认', reason: '可能是固定文本或机器字面量，不自动替换。', suggestion: chosenQuotes === 'preserve' ? '保持既有引文约定；先确认是否可编辑。' : quoteSuggestion });
@@ -335,16 +387,17 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
       }
     }
     if (segment.text.includes('...')) {
-      const ellipsisBase = original.quotationText !== undefined
-        ? original.quotationText.replace(CHINESE_QUOTES_RE, blank)
-        : maskedText;
-      const ellipsisText = maskChineseAsciiQuotes(ellipsisBase).replace(SINGLE_CHINESE_QUOTES_RE, blank);
+      const ellipsisBase = getMaskedQuoteText();
+      const ellipsisPairs = ellipsisBase === quoteSource
+        ? quotePairs
+        : (ellipsisBase.includes('"') ? asciiQuotePairs(ellipsisBase) : null);
+      const ellipsisText = maskChineseSingleQuotes(maskCjkPairs(ellipsisBase, ellipsisPairs));
       scan(segment, ELLIPSIS_RE, (m) => {
         add(original, m.index + m[0].length - 3, 'G17', 'warning', ellipsis.message, '...', undefined, ellipsis.advice);
       }, ellipsisText);
     }
     scan(original, G19_RE, (m) =>
-      add(segment, m.index, 'G19', 'warning', '中文与英文、数字之间宜空一格', m[0]),
+      add(segment, m.index, 'G19', 'warning', '中文与英文、数字之间宜空一格', m[0] + original.text[m.index + 1]),
     );
 
     let start = 0;
@@ -361,25 +414,36 @@ export function lintSegments(segments, profile, dictionary, { style = 'relax-go'
     const message = '所查文字混用“你”和“您”；核对项目称呼，未验证全站一致性';
     issues.push({
       line: segments[0]?.line ?? 1, col: 1, rule: 'W2', level: 'warning', message, match: '你 / 您',
-      ...issueAdvice('W2', message, undefined, '你 / 您'),
+      ...issueAdvice('W2', message, undefined, '你 / 您', { style }),
     });
   }
 
   return issues.sort((a, b) => a.line - b.line || a.col - b.col);
 }
 
-export function lintText(text, { path = 'stdin.md', profile, dictionary = loadDictionary(), style = 'relax-go', quotes = 'auto' } = {}) {
+export function lintText(text, { path = 'stdin.md', profile, dictionary = loadDictionary(), style = 'relax-go', quotes = 'auto', register = 'auto', jit = false } = {}) {
   const chosen = profile ?? detectProfile(path);
   if (!PROFILES.includes(chosen)) throw new Error(`未知场景：${chosen}`);
   if (!STYLES.includes(style)) throw new Error(`未知风格：${style}`);
   if (!QUOTES.includes(quotes)) throw new Error(`未知引号约定：${quotes}`);
-  const lines = text.split(/\r?\n/);
-  const segments = segmentsFor(path, text);
-  const issues = lintSegments(segments, chosen, dictionary, { style, quotes, register: registerScope(chosen, path), record: isRecordFile(path) }).map((issue) => ({
+  if (!REGISTERS.includes(register)) throw new Error(`未知语体检查范围：${register}`);
+  const cleanText = String(text).replace(/^\ufeff/, '');
+  const lines = cleanText.split(/\r?\n/);
+  const segments = segmentsFor(path, cleanText);
+  const effectiveRegister = isJsonFile(path)
+    ? null
+    : (register === 'auto' ? registerScope(chosen, path) : (register === 'none' ? null : register));
+  const issues = lintSegments(segments, chosen, dictionary, {
+    style,
+    quotes,
+    register: effectiveRegister,
+    record: isRecordFile(path),
+  }).map((issue) => ({
     ...issue, context: lines[issue.line - 1] ?? '',
   }));
   return {
     profile: chosen, style, quotes: quoteStyle(style, quotes), issues,
     extraction: { kind: isJsonFile(path) ? 'protected-json' : isCodeFile(path) ? 'code-strings' : 'markdown-visible', segments: segments.length, rendered: false },
+    ...(jit === true ? { jit: buildJitHints(segments, issues, chosen, dictionary) } : {}),
   };
 }

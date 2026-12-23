@@ -3,7 +3,8 @@ const PROFILES = {
   'for-chat': '对话回复', 'for-document': '文档',
   'for-web-dev': '网页和应用界面', 'for-instruction-writing': 'Agent 规则',
 };
-const clean = (text) => String(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
+const clean = (text) => String(text).replace(CONTROL_RE, '');
 const md = (text) => clean(text).replace(/([\\`*_[\]<>#|])/g, '\\$1');
 const sentence = (text) => /[。！？]$/.test(text) ? text : text + '。';
 const longestBacktickRun = (value, floor = 0) => {
@@ -26,13 +27,54 @@ const inlineCode = (text) => {
 };
 
 function excerpt(issue) {
-  const text = clean(issue.context ?? issue.match);
-  let start = Math.max(0, issue.col - 1 - 38);
-  let end = Math.min(text.length, Math.max(start + 120, issue.col + issue.match.length));
+  const hasContext = issue.context !== undefined && issue.context !== null;
+  const raw = String(hasContext ? issue.context : issue.match);
+  const rawCol = hasContext ? Math.max(0, Math.min((issue.col ?? 1) - 1, raw.length)) : 0;
+  const matchLen = clean(issue.match ?? '').length;
+  const text = clean(raw);
+  const col = Math.min(clean(raw.slice(0, rawCol)).length, text.length);
+  let start = Math.max(0, Math.min(col - 38, text.length));
+  let end = Math.min(text.length, Math.max(start + 120, col + matchLen));
+  if (start > end) start = end;
   // Avoid slicing across a UTF-16 surrogate pair (e.g. emoji), which produces U+FFFD in UTF-8 output.
   if (start > 0 && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start -= 1;
   if (end < text.length && text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end += 1;
   return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
+
+function hasJitHints(jit) {
+  return Boolean(jit && (jit.avoid?.length || jit.register?.length || jit.recommended?.length));
+}
+
+function appendJitSection(out, jit, markdown, escape) {
+  if (!hasJitHints(jit)) return;
+  out.push('', markdown ? '## JIT 词表与动作辨析提示' : 'JIT 词表与动作辨析提示');
+  if (jit.avoid?.length) {
+    out.push(markdown ? '### 命中的不推荐词条' : '命中的不推荐词条：');
+    for (const item of jit.avoid) {
+      const label = markdown ? inlineCode(item.avoid) : `“${escape(item.avoid)}”`;
+      out.push(`${markdown ? '- ' : '· '}${label}（${escape(item.type)}，${escape(item.rule)}，${item.count} 处）：${sentence(escape(item.why))} 参考：${sentence(escape(item.use))}`);
+    }
+  }
+  if (jit.register?.length) {
+    out.push(markdown ? '### 命中的语体词条' : '命中的语体词条：');
+    for (const item of jit.register) {
+      const label = markdown ? inlineCode(item.word) : `“${escape(item.word)}”`;
+      const exceptNote = item.except?.length ? ` 例外：${escape(item.except.join('、'))}。` : '';
+      out.push(`${markdown ? '- ' : '· '}${label}（${escape(item.type)}，${escape(item.rule)}，${item.count} 处）：${sentence(escape(item.why))} 参考：${sentence(escape(item.use))}${exceptNote}`);
+    }
+  }
+  if (jit.recommended?.length) {
+    out.push(markdown ? '### 动作词与提示级别辨析' : '动作词与提示级别辨析：');
+    for (const item of jit.recommended) {
+      const label = markdown ? inlineCode(item.word) : `“${escape(item.word)}”`;
+      const diffEntries = item.not_same_as ? Object.entries(item.not_same_as) : [];
+      const diffNote = diffEntries.length
+        ? ` 区别：${diffEntries.map(([k, v]) => `${escape(k)}（${escape(v)}）`).join('；')}。`
+        : '';
+      out.push(`${markdown ? '- ' : '· '}${label}（${escape(item.pos)}）：${sentence(escape(item.meaning))}${diffNote} 示例：${sentence(escape(item.example))}`);
+    }
+  }
 }
 
 export function formatReport(report, { format = 'text', showWarnings = true } = {}) {
@@ -59,6 +101,7 @@ export function formatReport(report, { format = 'text', showWarnings = true } = 
     out.push(report.errors + report.warnings === 0
       ? '机器检查未发现问题。事实准确性、术语一致性仍需结合上下文审阅。'
       : '当前筛选条件下没有待展示的问题。');
+    appendJitSection(out, report.jit, markdown, escape);
     return out.join('\n');
   }
   out.push('检查方式：只读。报告中的建议由作者决定是否采用。');
@@ -98,5 +141,6 @@ export function formatReport(report, { format = 'text', showWarnings = true } = 
   out.push('', report.antiEcho?.pending.length
     ? '先结合上下文复核 Anti-Echo 疑点，再决定采用哪些改法。'
     : '结合原文决定采用哪些改法。');
+  appendJitSection(out, report.jit, markdown, escape);
   return out.join('\n');
 }

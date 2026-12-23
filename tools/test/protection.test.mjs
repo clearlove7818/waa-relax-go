@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { workspace, report, issuesFor } from './helpers.mjs';
+import { asciiQuotePairs, segmentsFromMarkdown, segmentsFromCode, isJsxFile } from '../check/src/extract.mjs';
 
 test('both styles retain all four quote modes and expose real quote failures', (t) => {
   const w = workspace(t);
@@ -251,9 +252,9 @@ test('Markdown images do not trigger for-chat C3 while real exclamation marks st
 
 test('code scanner handles HTML entities, comments, JSX quotes, JS comparisons and unclosed quotes (B12-B14, B21)', (t) => {
   const w = workspace(t);
-  w.write('entity.html', '<p>进行检查&nbsp;说明</p>\n');
+  w.write('entity.html', '<p>进行检查&nbsp;说明</p>\n<p>说明&nbsp;进行检查</p>\n');
   const entity = report(w.run(['--json', 'entity.html']));
-  assert.deepEqual(issuesFor(entity, 'G4').map((i) => [i.line, i.col]), [[1, 4]]);
+  assert.deepEqual(issuesFor(entity, 'G4').map((i) => [i.line, i.col]), [[1, 4], [2, 12]]);
 
   w.write('comment.html', '<!-- <div>进行检查</div> -->\n<!-- stc-disable-next-line -->\n<p>进行检查</p>\n<p>保存。</p>\n');
   const comment = report(w.run(['--json', 'comment.html']));
@@ -682,4 +683,310 @@ test('TSX generic function/class declarations, long arrow return types and chapt
   assert.deepEqual(issuesFor(longTag, 'G4').map((i) => i.match), ['进行']);
   assert.deepEqual(issuesFor(longTag, 'G23').map((i) => i.match), ['护城河', '打法', '底子']);
   assert.equal(issuesFor(longTag, 'G17').length, 0);
+});
+
+test('asciiQuotePairs O(M) suffix-DP handles 100 KB odd-quote inch lines under 50 ms with exact legacy parity', () => {
+  const afterDigit = (line, i) => {
+    const code = line.charCodeAt(i - 1);
+    return code >= 48 && code <= 57;
+  };
+  const letterOrDigit = /[\p{L}\p{N}]/u;
+  const inchLike = (line, i) => afterDigit(line, i) && !letterOrDigit.test(line[i + 1] ?? '');
+  const legacyPairLine = (line, marks, skip) => {
+    const pairs = [];
+    let open = -1;
+    for (const i of marks) {
+      if (i === skip) continue;
+      if (open >= 0) {
+        pairs.push([open, i]);
+        open = -1;
+      } else if (!inchLike(line, i)) open = i;
+    }
+    return pairs;
+  };
+  const legacyAsciiQuotePairs = (line) => {
+    const marks = [];
+    for (let pos = line.indexOf('"'); pos !== -1; pos = line.indexOf('"', pos + 1)) marks.push(pos);
+    const score = (pairs, skip) => (marks.length - (skip >= 0 ? 1 : 0) - 2 * pairs.length) * 2
+      + (pairs.some(([a, b]) => a < skip && skip < b) ? 1 : 0);
+    let best = legacyPairLine(line, marks, -1);
+    if (marks.length % 2) {
+      let bestScore = score(best, -1);
+      for (const skip of marks) {
+        if (!afterDigit(line, skip)) continue;
+        const pairs = legacyPairLine(line, marks, skip);
+        const s = score(pairs, skip);
+        if (s < bestScore) {
+          best = pairs;
+          bestScore = s;
+          if (bestScore === 0) break;
+        }
+      }
+    }
+    return best.map(([a, b]) => ({ index: a, text: line.slice(a, b + 1) }));
+  };
+
+  // Exhaustive parity over all 4^5 = 1024 odd-length quote-pattern combinations + tricky edges:
+  const atoms = ['a"b', '2" ', '2"a', ' " '];
+  for (let mask = 0; mask < 1024; mask += 1) {
+    let m = mask;
+    let line = '';
+    for (let k = 0; k < 5; k += 1) {
+      line += atoms[m & 3];
+      m >>= 2;
+    }
+    assert.deepEqual(asciiQuotePairs(line), legacyAsciiQuotePairs(line), line);
+  }
+  for (const edge of [
+    '屏幕 12" 支持 "保存" 功能。',
+    '客户说 "买 12" 屏幕多少钱"。',
+    '4-14"下一步"已确认。',
+    '12" 15" 18" "版本 2" "保存"',
+    '"开始" 2"a 3"b 4"c',
+  ]) {
+    assert.deepEqual(asciiQuotePairs(edge), legacyAsciiQuotePairs(edge), edge);
+  }
+
+  // 100 KB odd-quote inch-mark line & worst-case odd-quote line must complete well under 50 ms:
+  const bigInchLine = '12" '.repeat(24999) + '支持 "保存" 功能。';
+  assert.ok(Buffer.byteLength(bigInchLine) >= 100000);
+  const t0 = performance.now();
+  const pairs = asciiQuotePairs(bigInchLine);
+  const elapsedInch = performance.now() - t0;
+  assert.ok(elapsedInch < 50, `expected < 50 ms, got ${elapsedInch.toFixed(2)} ms`);
+  assert.deepEqual(pairs.map((p) => p.text), ['"保存"']);
+
+  const bigWorstOdd = '2"a '.repeat(25000) + '2"';
+  assert.ok(Buffer.byteLength(bigWorstOdd) >= 100000);
+  const t1 = performance.now();
+  const worstPairs = asciiQuotePairs(bigWorstOdd);
+  const elapsedWorst = performance.now() - t1;
+  assert.ok(elapsedWorst < 50, `expected < 50 ms, got ${elapsedWorst.toFixed(2)} ms`);
+  assert.equal(worstPairs.length, 12500);
+});
+
+test('JS/MJS/CJS JSX extraction is restored while plain.js comparisons stay safe and .ts disables JSX', (t) => {
+  assert.equal(isJsxFile('Card.js'), true);
+  assert.equal(isJsxFile('Widget.mjs'), true);
+  assert.equal(isJsxFile('Modal.cjs'), true);
+  assert.equal(isJsxFile('types.ts'), false);
+
+  const w = workspace(t);
+  w.write('Card.js', 'export function Card() {\n  return <section><h2>进行检查</h2><p>点击"保存"</p></section>;\n}\n');
+  const card = report(w.run(['--json', 'Card.js']));
+  assert.deepEqual(issuesFor(card, 'G4').map((i) => [i.line, i.col]), [[2, 23]]);
+  assert.deepEqual(issuesFor(card, 'G17').map((i) => i.match), ['"保存"']);
+
+  w.write('Widget.mjs', 'export const W = () => <p>赋能团队</p>;\n');
+  const mjs = report(w.run(['--json', 'Widget.mjs']));
+  assert.deepEqual(issuesFor(mjs, 'G6').map((i) => i.match), ['赋能']);
+
+  w.write('Modal.cjs', 'module.exports = () => <p>进行复核</p>;\n');
+  const cjs = report(w.run(['--json', 'Modal.cjs']));
+  assert.deepEqual(issuesFor(cjs, 'G4').map((i) => i.match), ['进行']);
+
+  w.write('plain.js', [
+    'if (a < b && c > d) { const s = "进行检查"; }',
+    'if (a <b && c > d) { const t = "赋能团队"; }',
+    'const ratio = (a + b) / 2 + "底子" + (c + d) / 3;',
+  ].join('\n') + '\n');
+  const plain = report(w.run(['--json', 'plain.js']));
+  assert.deepEqual(issuesFor(plain, 'G4').map((i) => [i.line, i.col]), [[1, 34]]);
+  assert.deepEqual(issuesFor(plain, 'G6').map((i) => [i.line, i.col]), [[2, 33]]);
+  assert.deepEqual(issuesFor(plain, 'G23').map((i) => i.match), ['底子']);
+  assert.equal(issuesFor(plain, 'G17').length, 0);
+});
+
+test('stc-disable-next-line masks only the disabled line in multi-line bare JSX and HTML child text', (t) => {
+  const w = workspace(t);
+  const htmlDoc = [
+    '<div>',
+    '  <!-- stc-disable-next-line -->',
+    '  进行检查',
+    '  赋能用户',
+    '</div>',
+  ].join('\n') + '\n';
+  w.write('bare.html', htmlDoc);
+  const htmlRes = report(w.run(['--json', 'bare.html']));
+  assert.deepEqual(issuesFor(htmlRes, 'G4'), []);
+  assert.deepEqual(issuesFor(htmlRes, 'G6').map((i) => [i.line, i.col, i.match]), [[4, 3, '赋能']]);
+
+  // Direct segment invariant: rawText and text keep identical UTF-16 length and mask the disabled line identically.
+  const htmlSegs = segmentsFromCode(htmlDoc, { jsx: true, html: true });
+  assert.equal(htmlSegs.length, 1);
+  assert.equal(htmlSegs[0].rawText.length, htmlSegs[0].text.length);
+  assert.equal(htmlSegs[0].rawText.includes('进行检查'), false);
+  assert.equal(htmlSegs[0].rawText.includes('赋能用户'), true);
+
+  w.write('bare-only.html', '<div>\n  <!-- stc-disable-next-line -->\n  进行检查\n</div>\n');
+  const htmlOnly = report(w.run(['--json', 'bare-only.html']));
+  assert.equal(htmlOnly.files[0].extraction.segments, 0);
+  assert.deepEqual(issuesFor(htmlOnly, 'G4'), []);
+
+  const jsxDoc = [
+    'const view = (',
+    '  <div>',
+    '    {/* stc-disable-next-line */}',
+    '    进行检查',
+    '    赋能用户',
+    '  </div>',
+    ');',
+  ].join('\r\n') + '\r\n';
+  w.write('bare.jsx', jsxDoc);
+  const jsxRes = report(w.run(['--json', 'bare.jsx']));
+  assert.deepEqual(issuesFor(jsxRes, 'G4'), []);
+  assert.deepEqual(issuesFor(jsxRes, 'G6').map((i) => [i.line, i.col, i.match]), [[5, 5, '赋能']]);
+});
+
+test('CommonMark §4.5 fence indentation enforces 0-3 space open/close bounds and list-aware indents', (t) => {
+  const w = workspace(t);
+
+  // 4-space indented ``` outside lists is indented code, NOT an opening fence:
+  const indentedNoFence = report(w.run(['--json'], '正文说明。\n\n    ```\n下一行进行检查。\n'));
+  assert.deepEqual(issuesFor(indentedNoFence, 'G4').map((i) => [i.line, i.col]), [[4, 4]]);
+
+  // 4-space indented ``` inside a top-level fence MUST NOT close it:
+  const fourSpaceClose = report(w.run(['--json'], [
+    '```md',
+    '    ```',
+    '这里进行检查。',
+    '```',
+    '正文赋能用户。',
+  ].join('\n') + '\n'));
+  assert.deepEqual(issuesFor(fourSpaceClose, 'G4'), []);
+  assert.deepEqual(issuesFor(fourSpaceClose, 'G6').map((i) => [i.line, i.col]), [[5, 3]]);
+
+  // 3-space indented closing fence DOES close a top-level fence:
+  const threeSpaceClose = report(w.run(['--json'], '```md\n   ```\n正文进行检查。\n'));
+  assert.deepEqual(issuesFor(threeSpaceClose, 'G4').map((i) => i.line), [3]);
+
+  // List-continuation and list-marker fences open & close cleanly, and >listContentIndent+3 does not close:
+  const listFence = report(w.run(['--json'], [
+    '10. 步骤一：',
+    '    ```js',
+    '        ```',
+    '    进行检查。',
+    '    ```',
+    '正文赋能用户。',
+  ].join('\n') + '\n'));
+  assert.deepEqual(issuesFor(listFence, 'G4'), []);
+  assert.deepEqual(issuesFor(listFence, 'G6').map((i) => i.line), [6]);
+
+  const markerFence = report(w.run(['--json'], [
+    '- ```js',
+    '  进行检查。',
+    '  ```',
+    '正文赋能用户。',
+  ].join('\n') + '\n'));
+  assert.deepEqual(issuesFor(markerFence, 'G4'), []);
+  assert.deepEqual(issuesFor(markerFence, 'G6').map((i) => i.line), [4]);
+});
+
+test('Markdown unified inline scanner, rawText contract, narrowed ✗ skip and =/| path lookbehind', (t) => {
+  const w = workspace(t);
+
+  // <!-- ` --> closes the HTML comment before backtick scanning so later prose is not swallowed:
+  const commentTick = report(w.run(['--json'], '<!-- ` --> 正文 `进行检查` 和赋能用户。\n下一行进行复核。\n'));
+  assert.deepEqual(issuesFor(commentTick, 'G4').map((i) => i.line), [2]);
+  assert.deepEqual(issuesFor(commentTick, 'G6').map((i) => i.line), [1]);
+
+  // Exact-length backtick spans (CommonMark §6.1): ``a`b`` and `a``b` never cross-pair:
+  const exactTicks = report(w.run(['--json'], '说明 ``a`b`` 与 ``进行`赋能`` 及 `a``b` 后进行检查。\n'));
+  assert.deepEqual(issuesFor(exactTicks, 'G4').map((i) => i.match), ['进行']);
+  assert.deepEqual(issuesFor(exactTicks, 'G6'), []);
+
+  // Frozen Segment Contract: rawText masks HTML comments but preserves inline code with identical UTF-16 length:
+  const rawSegs = segmentsFromMarkdown('版本沿革：见 `CHANGELOG.md`。<!-- 注释 -->\n');
+  assert.equal(rawSegs.length, 1);
+  assert.equal(rawSegs[0].rawText.length, rawSegs[0].text.length);
+  assert.equal(rawSegs[0].rawText.includes('`CHANGELOG.md`'), true);
+  assert.equal(rawSegs[0].rawText.includes('注释'), false);
+  assert.equal(rawSegs[0].text.includes('CHANGELOG.md'), false);
+
+  // Narrowed ✗ skip: prose mentioning `✗` or inline ✗ is checked, while leading ✗ / list-✗ bad examples stay skipped:
+  const crossProse = report(w.run(['--json'], [
+    '不要在正文滥用 `✗` 符号，请进行检查。',
+    '表格用 ✗ 标示反例，并赋能说明。',
+    '✗ 进行检查。',
+    '- ✗ 进行检查。',
+    '1. ✗ 进行检查。',
+  ].join('\n') + '\n'));
+  assert.deepEqual(issuesFor(crossProse, 'G4').map((i) => i.line), [1]);
+  assert.deepEqual(issuesFor(crossProse, 'G6').map((i) => i.line), [2]);
+
+  // PATH_LITERAL_RE lookbehind includes '=' and '|':
+  const eqPipePaths = report(w.run(['--json'], '参数 path=/进行检查 与 |字段|/进行检查|./赋能.md| 说明。\n'));
+  assert.equal(eqPipePaths.files[0].extraction.segments, 1);
+  assert.deepEqual(issuesFor(eqPipePaths, 'G4'), []);
+  assert.deepEqual(issuesFor(eqPipePaths, 'G6'), []);
+});
+
+test('JS/TS/Vue <script> single-line regex literal scanner prevents comment/string/template corruption', (t) => {
+  const w = workspace(t);
+  w.write('AppRegex.vue', [
+    '<script setup>',
+    'const r1 = /[/*]/;',
+    'const r2 = /`+/g;',
+    'const r3 = /"进行"/;',
+    'const ok = "底子";',
+    '</script>',
+    '<template>',
+    '  <p>请进行检查</p>',
+    '</template>',
+  ].join('\n') + '\n');
+  const vue = report(w.run(['--json', 'AppRegex.vue']));
+  assert.deepEqual(issuesFor(vue, 'G23').map((i) => i.match), ['底子']);
+  assert.deepEqual(issuesFor(vue, 'G4').map((i) => [i.line, i.col]), [[8, 7]]);
+  assert.equal(issuesFor(vue, 'G17').length, 0);
+
+  // Malformed unclosed '/' never swallows multiple lines; regex after comment, inside ${...}, and after if() all work:
+  w.write('regex-edge.js', [
+    '// 注释后的正则',
+    '/`+/g.test(x);',
+    'const bad = /unclosed',
+    'const after = "进行检查";',
+    'const tmpl = `结果：${s.replace(/`+/g, "")}赋能用户`;',
+    'if (ok) /"进行"/.test(s);',
+  ].join('\n') + '\n');
+  const edge = report(w.run(['--json', 'regex-edge.js']));
+  assert.deepEqual(issuesFor(edge, 'G4').map((i) => [i.line, i.col]), [[4, 16]]);
+  assert.deepEqual(issuesFor(edge, 'G6').map((i) => i.line), [5]);
+  assert.equal(issuesFor(edge, 'G17').length, 0);
+});
+
+test('UTF-8 BOM strips cleanly to col-1 in Markdown and code, and Setext headings set markdownHeading', (t) => {
+  const w = workspace(t);
+
+  // UTF-8 BOM col-1 alignment in Markdown & code:
+  const mdBomSegs = segmentsFromMarkdown('\ufeff进行检查。\n');
+  assert.equal(mdBomSegs.length, 1);
+  assert.equal(mdBomSegs[0].line, 1);
+  assert.equal(mdBomSegs[0].col, 1);
+  assert.equal(mdBomSegs[0].text, '进行检查。');
+  assert.equal(mdBomSegs[0].rawText, '进行检查。');
+  const mdBom = report(w.run(['--json'], '\ufeff进行检查。\n'));
+  assert.deepEqual(issuesFor(mdBom, 'G4').map((i) => [i.line, i.col]), [[1, 1]]);
+
+  w.write('bom.js', '\ufeffconst s = "进行检查";\n');
+  const jsBom = report(w.run(['--json', 'bom.js']));
+  assert.deepEqual(issuesFor(jsBom, 'G4').map((i) => [i.line, i.col]), [[1, 12]]);
+
+  w.write('bom.html', '\ufeff<p>进行检查</p>\n');
+  const htmlBom = report(w.run(['--json', 'bom.html']));
+  assert.deepEqual(issuesFor(htmlBom, 'G4').map((i) => [i.line, i.col]), [[1, 4]]);
+
+  // Setext heading underlines set markdownHeading=true alongside headings, enabling topicHeading G5 exemption:
+  const setextSegs = segmentsFromMarkdown('数据库性能优化评估\n=========\n');
+  assert.equal(setextSegs.length, 1);
+  assert.equal(setextSegs[0].markdownHeading, true);
+  assert.deepEqual(setextSegs[0].headings, ['数据库性能优化评估']);
+  assert.equal(setextSegs[0].rawText.length, setextSegs[0].text.length);
+
+  for (const doc of ['数据库性能优化评估\n=========\n', '查询性能提升计划\n---------\n']) {
+    const r = report(w.run(['--json', '--profile', 'for-document'], doc));
+    assert.equal(r.files[0].extraction.segments, 1, doc);
+    assert.deepEqual(issuesFor(r, 'G5').filter((i) => /^(?:优化|提升|改善)$/.test(i.match)), [], doc);
+  }
+  const claimSetext = report(w.run(['--json', '--profile', 'for-document'], '数据库性能已显著优化\n=========\n'));
+  assert.ok(issuesFor(claimSetext, 'G5').some((i) => i.match === '优化'));
 });
