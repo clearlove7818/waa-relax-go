@@ -15,12 +15,14 @@ node tools/check.mjs --help
 node tools/check.mjs README.md --profile for-document --style relax-go
 node tools/check.mjs README.md --profile for-document --style tech-doc --quotes preserve --format markdown
 node tools/check.mjs App.tsx --register formal --jit --json
+printf '%s\n' 'export const Card = () => <p>点击这里查看多少钱。</p>;' | node tools/check.mjs --stdin-filename Card.tsx --register formal --jit --json
 printf '%s\n' '点击「保存」。像素对齐。' | node tools/check.mjs --style tech-doc --json
 ```
 
 | 参数 | 说明 |
 | --- | --- |
 | 路径 | 一个或多个文件或目录；省略时读标准输入。空路径、空输入或目录无可查文件返回 2。 |
+| `--stdin-filename` | 经标准输入检查未落盘草稿时指定文件名，用于代码提取与场景推断，免建临时文件。 |
 | `--profile` | `for-chat`、`for-document`、`for-web-dev`、`for-instruction-writing`。 |
 | `--style` | `relax-go` 默认弯引号；`tech-doc` 默认直角引号并给技术语境提示。 |
 | `--quotes` | `auto` 随风格；`curly` 弯引号；`corner` 直角引号；`preserve` 留两类引号。 |
@@ -35,11 +37,11 @@ printf '%s\n' '点击「保存」。像素对齐。' | node tools/check.mjs --st
 | `--` | 其后参数一律按路径处理，支持 `-` 开头文件名，拒绝空路径。 |
 | `--help` / `-h` | 显示帮助并退出（返回码 0）。 |
 
-单值选项（如 `--profile`、`--style`、`--quotes`、`--register`、`--format`、`--max-errors`、`--review-decisions`）重复传入时立即返回 2。未指定 `--profile` 时按文件名推断：`AGENTS.md`、`CLAUDE.md`、`SKILL.md` 用 `for-instruction-writing`；代码与模板文件用 `for-web-dev`；其余用 `for-document`。
+单值选项（如 `--profile`、`--style`、`--quotes`、`--register`、`--stdin-filename`、`--format`、`--max-errors`、`--review-decisions`）重复传入时立即返回 2。未指定 `--profile` 时按文件名推断：`AGENTS.md`、`CLAUDE.md`、`SKILL.md` 用 `for-instruction-writing`；代码与模板文件用 `for-web-dev`；其余用 `for-document`。
 
 ### 路径与只读安全
 
-重复路径按绝对路径去重。输入文件、复核文件或父目录经符号链接时直接拒绝（含被后续 `..` 抵消的链接段）。目录遍历跳过符号链接、非普通文件（如 FIFO）、隐藏目录以及 `node_modules`、`dist`、`build`、`out`、`coverage`、`vendor`、`target`。空路径参数与纯 NUL 字节输入均直接返回 2。路径校验与读取非原子操作，只对可信稳定目录使用。
+重复路径按绝对路径去重。输入文件、复核文件或父目录经符号链接时直接拒绝（含被后续 `..` 抵消的链接段）。在 macOS（`darwin`）上，根级系统别名 `/tmp` 与 `/var` 会归一化为 `/private/tmp` 与 `/private/var`；跨该别名边界的 `..` 逃逸以及任意用户、文件或目录符号链接仍直接拒绝（返回 2）。目录遍历跳过符号链接、非普通文件（如 FIFO）、隐藏目录以及 `node_modules`、`dist`、`build`、`out`、`coverage`、`vendor`、`target`。空路径参数与纯 NUL 字节输入均直接返回 2。路径校验与读取非原子操作，只对可信稳定目录使用。
 
 ## 检查政策与退出码
 
@@ -65,7 +67,7 @@ printf '%s\n' '点击「保存」。像素对齐。' | node tools/check.mjs --st
 | `for-web-dev` 的脚本与组件代码（`.ts`、`.tsx`、`.js`、`.jsx`、`.mjs`、`.cjs`、`.vue`、`.svelte`、`.astro`） | 仅俚语、比喻（`interface`） |
 | `for-chat`、`for-instruction-writing` 及所有 `.json` 文件 | 不检查 |
 
-同行成对弯引号、直角引号与含中文英文双引号豁免 G23；`register.yaml` 的 `except` 复合词豁免；重叠命中只报较长词。按文件类型分档时，HTML 按钮按正文检查，确属界面口语可保留；写在 `.tsx`、`.jsx`、`.vue`、`.svelte`、`.astro`、`.ts`、`.js` 中的对客长正文如需同遍联查界面规则与书面语口语，直接传 `--register formal`（可叠加 `--jit`），不必改用 `--profile for-document`。
+同行成对弯引号、直角引号与含中文英文双引号豁免 G23；`register.yaml` 的 `except` 复合词豁免；重叠命中只报较长词。按文件类型分档时，HTML 按钮按正文检查，确属界面口语可保留；写在 `.tsx`、`.jsx`、`.vue`、`.svelte`、`.astro`、`.ts`、`.js` 中的对客长正文如需同遍联查界面规则与书面语口语，直接传 `--register formal`（可叠加 `--jit`），不必改用 `--profile for-document`。为保持默认 CLI 兼容，`for-chat` 在 `--register auto` 下继续跳过；对话或审阅草稿可传 `--profile for-chat --register interface --jit`，单遍同查对话规则与俚语比喻并允许日常口语。
 
 `--style tech-doc` 仅切换直角引号错误与技术语境提示，不替代独立 `tech-doc-style-chinese` 专门检查与脚本。获授权运行上游脚本时，`lint_copy_rules.py --fix` 与 `unwrap_md_paragraphs.py` 均会原地写回文件，只读预览分别须用 `--fix --diff` 与 `--check` 或 `--stdout`；详细分工与写盘红线见[技术文档协作说明](../references/tech-doc-compatibility.md)。
 

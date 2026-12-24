@@ -1,6 +1,6 @@
 # 对话规则 · for-chat
 
-适用于对话回复、审阅沟通与任务回执（`C1–C10`）。通用规则见 [`for-all.md`](for-all.md)，多步指导、中断恢复与连续失败诊断见[低负担交互](../references/interaction.md)，硬性约束见[全局硬边界](../SKILL.md#全局硬边界)。
+适用于对话回复、审阅沟通与任务回执（`C1–C10`）。通用规则见 [`for-all.md`](for-all.md)，多步指导、中断恢复与连续失败诊断见[低负担交互](../references/interaction.md)，硬性约束见[全局硬边界](../SKILL.md#全局硬边界)。获终端授权复核对话或决策回执草稿时，经标准输入运行只读 `node <技能目录>/tools/check.mjs --profile for-chat --register interface --jit --json`；单遍同查对话规则与俚语比喻，并允许日常口语。
 
 ### <a id="c1"></a>C1 自称“我”，称对方“你”；组织写名称
 

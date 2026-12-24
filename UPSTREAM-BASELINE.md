@@ -62,11 +62,11 @@
 
 | 日期 | 代码锚点 | 变更意图、改动与成因 | 现役红线与当批未验边界 |
 | --- | --- | --- | --- |
+| `2026-12-24` | 在途／本地态（基于 `7885010`） | 实跑缺口收口（42 文件不变）。① macOS 放行系统根别名 `/tmp` 与 `/var` 规范至 `/private/*`，严拦 `..` 越界与用户软链。② 新增 `--stdin-filename` 支持未落盘 `.tsx` 等代码零写盘检查。③ 补齐对话单遍 `--register interface` 指引与无 `.git` 安装副本 `S0` 至 `S4` 升级护栏 | 守住 12 项旧参数与 `for-chat` 缺省零回退、`cli.mjs` 单导出与 7 元组指纹；非 `darwin` 平台逻辑未在 Linux 或 Windows 实机运行 |
 | `2026-12-24` | `PR #2`（合入 `main`，基于 `3e3ce7f`） | 架构级增量重构至 **42 文件**。① 交付一屏决策层、`--jit` 与 `--register`、7 行常驻微契约、`golden-eval.test.mjs` 12 题门禁。② 清零 11 项阻断：线性 `asciiQuotePairs`、恢复 `.js` JSX、修多行禁用指令、CommonMark 围栏、行内扫描与正则、校准 `G20` 与 CLI、`yaml.mjs` 严检与 `advice.mjs` 去死码。③ 三份维护活文档纳入 `doc-vibe-map` 基线 | 守住 7 元组指纹、10 项 CLI 兼容、`protected-json` 与 42 文件边界；未验多模型长周期统计收益与外部 `tech-doc` 脚本实机运行 |
 | `2026-12-16` | `main@3e3ce7f` | 加固 `G20` 来历与 `TSX`/注释提取、收紧 `T009` 与 `SKILL.md` 路由 | 保持 `85/15` 默认非阻断与 `0` 误报基线 |
 | `2026-12-16` | `main@9b8b176` | 同步 STC `v0.8.0` 与 `tech-doc v0.4.0`，维护层三拆为 `UPGRADE.md`、`UPSTREAM-BASELINE.md`、`dictionary/SCHEMA.md`（41 文件），合入 `topicHeading`、单调标题栈、极窄来历绊线与 `T009` | 守住维护层与运行参考目录隔离（Reef #5） |
 | `2026-12-16` | `main@10851cb` | 移除 JSON 词表镜像，引入零依赖 `yaml.mjs` 直读 YAML 与懒加载 `recommended.yaml`；修复 HTML 属性 ReDoS 与 URL 吞正文 | 永不回退 JSON 镜像 |
-| `2026-12-08` | `main@ac5015f` | 同步 STC `v0.7.1`、i-have-adhd `v0.5.0`、`tech-doc v0.3.2`；合入 `G23` 语体、`register.yaml`、`W9` 三档分流与界面回声候选 | 保持三方许可原文完整 |
 
 [stc-repo]: https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese
 [stc-entry]: https://github.com/daimonia-ai/STC-Simplified-Technical-Chinese/blob/main/SKILL.md
