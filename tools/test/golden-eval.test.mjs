@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lintText, loadDictionary } from '../check/src/core.mjs';
 import { antiEchoFingerprint } from '../check/src/anti-echo.mjs';
@@ -306,6 +306,13 @@ test('Suite 5: 12 canonical mother-cases (M01-M12) lock mechanisms, compatibilit
   const m01Bad = report(w.run(['--json', '--profile', 'for-chat'], '按 for-chat 处理！'), 1);
   assert.equal(issuesFor(m01Bad, 'C3').length, 1);
   assert.equal(issuesFor(m01Bad, 'G20').length, 1);
+  assert.match(skillText, /--profile for-chat --register interface --jit/);
+  assert.match(chatRuleText, /--profile for-chat --register interface --jit/);
+  const m01Auto = report(w.run(['--json', '--profile', 'for-chat'], '全部一起买，先补信任底子。\n'), 0);
+  assert.equal(issuesFor(m01Auto, 'G23').length, 0);
+  const m01Iface = report(w.run(['--json', '--profile', 'for-chat', '--register', 'interface', '--jit'], '全部一起买，先补信任底子。\n'), 0);
+  assert.deepEqual(issuesFor(m01Iface, 'G23').map((i) => i.match), ['底子']);
+  assert.deepEqual(m01Iface.jit.register.map((x) => x.word), ['底子']);
 
   // M02: Tax/permission/irreversible boundary + Anti-Echo 7-tuple keep parity.
   const m02Doc = '报价 1200 元（不含税）。删除后数据不能恢复。\n';
@@ -337,15 +344,23 @@ test('Suite 5: 12 canonical mother-cases (M01-M12) lock mechanisms, compatibilit
     ['保存', '删除', '注意', '警告'].sort(),
   );
 
-  // M04: Single-pass .tsx & .js JSX UI + formal register via --register formal --jit.
+  // M04: Single-pass .tsx & .js JSX UI + formal register via --register formal --jit (disk and zero-tempfile --stdin-filename parity).
+  const m04Src = 'export const View = () => <section><p>点击这里可以查看多少钱，先补信任底子。</p></section>;\n';
   for (const fname of ['Landing.tsx', 'Card.js']) {
-    const fp = w.write(fname, 'export const View = () => <section><p>点击这里可以查看多少钱，先补信任底子。</p></section>;\n');
+    const fp = w.write(fname, m04Src);
     const r = report(w.run(['--json', '--register', 'formal', '--jit', fp]), 0);
     assert.equal(r.files[0].profile, 'for-web-dev', fname);
     assert.ok(issuesFor(r, 'G20').length >= 1, `${fname} should keep UI-echo`);
     assert.deepEqual(issuesFor(r, 'G23').map((i) => i.match), ['多少钱', '底子'], fname);
     assert.deepEqual(r.jit.register.map((x) => x.word), ['多少钱', '底子'], fname);
   }
+  const m04Stdin = report(w.run(['--json', '--stdin-filename', 'Landing.tsx', '--register', 'formal', '--jit'], m04Src), 0);
+  assert.equal(m04Stdin.files[0].path, 'Landing.tsx');
+  assert.equal(m04Stdin.files[0].profile, 'for-web-dev');
+  assert.equal(m04Stdin.files[0].extraction.kind, 'code-strings');
+  assert.ok(issuesFor(m04Stdin, 'G20').length >= 1);
+  assert.deepEqual(issuesFor(m04Stdin, 'G23').map((i) => i.match), ['多少钱', '底子']);
+  assert.deepEqual(m04Stdin.jit.register.map((x) => x.word), ['多少钱', '底子']);
 
   // M05: Literary & quoted dialogue G23 exemption vs unquoted formal flagging.
   const m05Quoted = report(w.run(['--json', '--profile', 'for-document'], '受访者说“这是产品的护城河，一共多少钱”。\n'), 0);
@@ -353,7 +368,7 @@ test('Suite 5: 12 canonical mother-cases (M01-M12) lock mechanisms, compatibilit
   const m05Formal = report(w.run(['--json', '--profile', 'for-document'], '这是产品的护城河，一共多少钱。\n'), 0);
   assert.deepEqual(issuesFor(m05Formal, 'G23').map((i) => i.match), ['护城河', '多少钱']);
 
-  // M06: Activation vs stop disambiguation & <= 12-line resident micro-contract.
+  // M06: Activation vs stop disambiguation, <= 12-line resident micro-contract & .git-less installed-copy upgrade guard.
   const actText = readFileSync(join(REPO_ROOT, 'references/activation-and-scope.md'), 'utf8');
   const stopMatches = [...actText.matchAll(/不要用这个表达模式/g)];
   assert.equal(stopMatches.length, 1);
@@ -361,6 +376,10 @@ test('Suite 5: 12 canonical mother-cases (M01-M12) lock mechanisms, compatibilit
   const microBlock = actText.match(/全局常驻微契约模板[\s\S]*?```text\r?\n([\s\S]*?)\r?\n```/);
   assert.ok(microBlock, 'missing 全局常驻微契约模板 block');
   assert.ok(microBlock[1].split(/\r?\n/).length <= 12);
+  const upgradeText = readFileSync(join(REPO_ROOT, 'UPGRADE.md'), 'utf8');
+  assert.match(skillText, /无 Git 源仓不在安装副本改文件/);
+  assert.match(upgradeText, /跳过 `git` 命令/);
+  assert.match(upgradeText, /不得在无 `\.git` 的宿主安装副本原地改文件/);
 
   // M07: Backtick/path/URL provenance pointer G20 exemption.
   const m07 = report(w.run(['--json', '--profile', 'for-document'], '版本沿革：详见 `CHANGELOG.md` 与 ./UPGRADE.md。\n'), 0);
@@ -429,4 +448,19 @@ test('Suite 5: 12 canonical mother-cases (M01-M12) lock mechanisms, compatibilit
   const dblComment = report(w.run(['--json'], '<!-- a --> 进行检查 <!-- stc-disable-next-line -->\n下一行进行检查。\n'), 0);
   assert.deepEqual(issuesFor(dblComment, 'G4').map((i) => i.line), [1, 2]);
   assert.throws(() => parseSimpleYamlList('- word: 保存\n  profiles: [a, [b]]\n', 'nested.yaml'), /nested\.yaml:2.*嵌套括号/);
+  assert.equal(w.run(['--json', '--stdin-filename', 'App.tsx', dFile]).status, 2);
+  if (process.platform === 'darwin') {
+    const macDir = mkdtempSync('/private/tmp/relax-go-m12-');
+    try {
+      const macFile = join(macDir, 'probe.md');
+      writeFileSync(macFile, '进行检查。\n');
+      const macAlias = join('/tmp', basename(macDir), 'probe.md');
+      const macRes = report(w.run(['--json', macAlias]), 0);
+      assert.equal(macRes.files[0].path, macFile);
+      assert.equal(issuesFor(macRes, 'G4').length, 1);
+      assert.equal(w.run(['--json', '/tmp/..']).status, 2);
+    } finally {
+      rmSync(macDir, { recursive: true, force: true });
+    }
+  }
 });

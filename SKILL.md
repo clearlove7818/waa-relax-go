@@ -30,9 +30,9 @@ description: 中文表达与低负担交互：中文写作、改写、润色、�
 | 多步指导、复杂解释、中断恢复、失败处理、用户依赖 | [交互](references/interaction.md) |
 | 技术文档、产品介绍、API、操作排查手册、技术界面与技术校对 | [tech-doc 协作](references/tech-doc-compatibility.md)与独立 `tech-doc-style-chinese`（纯技术校对同循本行与首行规则，免预读 YAML 词表） |
 | 指定规则或完整审计 | 指定读对应条；完整审计读 58 规则、4 份运行参考与 4 份词表 YAML（含[术语模板](dictionary/terms.example.yaml)），逐项记结果与不适用项 |
-| 上游更新或维护升级本技能（STC、i-have-adhd、tech-doc-style-chinese 或新案例） | 仅读[升级协议](UPGRADE.md)，免读上方日常规则词表；只读评估出方案并暂停等拍板，未授权不改仓 |
+| 上游更新或维护升级本技能（STC、i-have-adhd、tech-doc-style-chinese 或新案例） | 先读[升级协议](UPGRADE.md)并按其状态机只读核查基线台账，免读上方日常规则词表；在 S3 暂停等拍板，未授权或无 Git 源仓不在安装副本改文件 |
 
-**词表按需直达（JIT）与回退**：词表含 [avoid](dictionary/avoid.yaml)、[register](dictionary/register.yaml)、[recommended](dictionary/recommended.yaml) 与[术语模板](dictionary/terms.example.yaml)；项目专名照用户术语表，术语模板仅用于请求模板或完整审计。获终端授权时，起草或审阅后运行只读 `node <技能目录>/tools/check.mjs <文件> --jit --json`（或经标准输入传入）；工具按命中结果返回 `avoid`／`register` 提示与 `recommended.yaml` 动作词区分，免预读 3 份词表。检查 `.tsx`／`.jsx`／`.vue`／`.svelte`／`.astro`／`.ts`／`.js` 内的对客长正文时，用单遍 `--register formal --jit` 替代 `--profile for-document`。无终端授权或普通对话按需读对应 YAML：用词筛查读 `avoid.yaml`；正式与对客读 `register.yaml`；界面动作词或风险分级读 `recommended.yaml`；纯校对免读词表，完整审计读全部 4 份 YAML。
+**词表按需直达（JIT）与回退**：词表含 [avoid](dictionary/avoid.yaml)、[register](dictionary/register.yaml)、[recommended](dictionary/recommended.yaml) 与[术语模板](dictionary/terms.example.yaml)；项目专名照用户术语表，术语模板仅用于请求模板或完整审计。获终端授权时，起草或审阅后运行只读 `node <技能目录>/tools/check.mjs <文件> --jit --json`（或经标准输入传入）；工具按命中结果返回 `avoid`／`register` 提示与 `recommended.yaml` 动作词区分，免预读 3 份词表。检查 `.tsx`／`.jsx`／`.vue`／`.svelte`／`.astro`／`.ts`／`.js` 内的对客长正文时，用单遍 `--register formal --jit` 替代 `--profile for-document`。未落盘组件或命名草稿经标准输入传 `--stdin-filename <文件名>`，可触发代码提取与场景推断且免建临时文件。审阅对话或决策回执草稿用单遍 `--profile for-chat --register interface --jit`，同查对话规则与俚语比喻，同时允许日常口语。无终端授权或普通对话按需读对应 YAML：用词筛查读 `avoid.yaml`；正式与对客读 `register.yaml`；界面动作词或风险分级读 `recommended.yaml`；纯校对免读词表，完整审计读全部 4 份 YAML。
 
 3. **按模式交付**：润色保全文、摘要按授权、校对守范围、审阅可无必改；多步编号，概念不造步骤；已授权委派才传要求，汇总去重并留失败、阻塞与证据。
 4. **定稿复核**：改后重查交付项、语义归属、语体与留句；编辑过[语义核对](references/editing-workflow.md#semantic-check)（纯短微文案起草免读流程，按核心原则与 W1–W9 复核）；交互过[发出前检查](references/interaction.md#pre-send)，充分即交不自证。

@@ -1,5 +1,5 @@
 // The check command: checks Chinese text in files, directories or stdin against waa-relax-go.
-import { lstatSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve, parse, isAbsolute, sep } from 'node:path';
 import { lintText, loadDictionary, PROFILES, STYLES, QUOTES, REGISTERS, quoteStyle } from './core.mjs';
@@ -30,6 +30,7 @@ const checkHelp = (usage) => `用法：${usage} [选项] <文件或目录...>
   --no-warnings      只显示错误
   --anti-echo        有未复核的 G20 疑点时返回 1
   --review-decisions <文件>  读取 Anti-Echo 保留理由，与 --anti-echo 一起用
+  --stdin-filename <名>  标准输入使用的虚拟文件名（如 App.tsx），用于识别代码或场景
   --                 后续参数都作为路径；输入路径及父目录不得经过符号链接
   --help             显示本说明
 
@@ -81,6 +82,12 @@ function parseArgs(argv) {
     else if (a === '--review-decisions') {
       const val = takeValue(a);
       if (val !== undefined) opts.reviewDecisions = val;
+    } else if (a === '--stdin-filename') {
+      const val = takeValue(a);
+      if (val !== undefined) {
+        if (val.includes('\0')) setError('--stdin-filename 不能包含空字节。');
+        else opts.stdinFilename = val;
+      }
     } else if (a === '--profile') {
       const val = takeValue(a);
       if (val !== undefined) {
@@ -126,28 +133,53 @@ function parseArgs(argv) {
     else opts.paths.push(a);
   }
   if (opts.reviewDecisions && !opts.antiEcho) setError('--review-decisions 必须与 --anti-echo 一起使用。');
+  if (opts.stdinFilename !== undefined && opts.paths.length) {
+    setError('--stdin-filename 仅用于标准输入，不能与文件或目录路径同时使用。');
+  }
   return opts;
 }
 
-function selectedInfo(path) {
+function resolveSelectedPath(path) {
   // Check each original component before resolve() can erase a symlink via "..".
   const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
   const root = parse(absolute).root;
   const parts = absolute.slice(root.length).split(/[\\/]+/).filter(Boolean);
   let current = root;
   let info = lstatSync(root);
+  let aliasRoot = null;
   for (const [index, part] of parts.entries()) {
-    current = join(current, part);
-    info = lstatSync(current);
-    if (info.isSymbolicLink()) throw new Error(`路径经过符号链接，未读取：${path}`);
+    if (part === '..' && aliasRoot && current === aliasRoot) {
+      throw new Error(`路径经过符号链接，未读取：${path}`);
+    }
+    const next = join(current, part);
+    const nextInfo = lstatSync(next);
+    if (nextInfo.isSymbolicLink()) {
+      if (
+        process.platform === 'darwin'
+        && current === root
+        && (part === 'tmp' || part === 'var')
+        && readlinkSync(next) === `private/${part}`
+      ) {
+        current = join(root, 'private', part);
+        info = lstatSync(current);
+        if (info.isSymbolicLink()) throw new Error(`路径经过符号链接，未读取：${path}`);
+        aliasRoot = current;
+      } else {
+        throw new Error(`路径经过符号链接，未读取：${path}`);
+      }
+    } else {
+      current = next;
+      info = nextInfo;
+    }
     if (index < parts.length - 1 && !info.isDirectory()) throw new Error(`父路径不是目录，未读取：${path}`);
   }
-  return info;
+  return { info, resolvedPath: resolve(current) };
 }
 
 function readSelectedFile(path) {
-  if (!selectedInfo(path).isFile()) throw new Error(`不是普通文件，未读取：${path}`);
-  return readFileSync(resolve(path), 'utf8');
+  const { info, resolvedPath } = resolveSelectedPath(path);
+  if (!info.isFile()) throw new Error(`不是普通文件，未读取：${path}`);
+  return readFileSync(resolvedPath, 'utf8');
 }
 
 const STDIN_WAIT = new Int32Array(new SharedArrayBuffer(4));
@@ -233,13 +265,12 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
     if (opts.paths.length) {
       const files = new Map();
       for (const path of opts.paths) {
-        const info = selectedInfo(path);
+        const { info, resolvedPath } = resolveSelectedPath(path);
         if (!info.isDirectory() && !info.isFile()) throw new Error(`不是普通文件或目录，未读取：${path}`);
         if (info.isDirectory()) {
-          for (const file of collectFiles(resolve(path), [])) files.set(file, file);
+          for (const file of collectFiles(resolvedPath, [])) files.set(file, file);
         } else {
-          const resolved = resolve(path);
-          files.set(resolved, resolved);
+          files.set(resolvedPath, resolvedPath);
         }
       }
       if (!files.size) throw new Error('所选目录没有可检查的文件；未完成内容检查。');
@@ -286,7 +317,7 @@ export function runCheck(argv, { usage = 'node <技能目录>/tools/check.mjs' }
         processOne(path, readFileSync(path, 'utf8'));
       }
     } else {
-      processOne('stdin.md', readStdinUtf8());
+      processOne(opts.stdinFilename ?? 'stdin.md', readStdinUtf8());
     }
 
     if (!hasNonEmpty) throw new Error('输入为空；未完成内容检查。');

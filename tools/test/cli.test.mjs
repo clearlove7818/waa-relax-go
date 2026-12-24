@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as core from '../check/src/core.mjs';
 import * as cli from '../check/src/cli.mjs';
+import { antiEchoFingerprint } from '../check/src/anti-echo.mjs';
 import { formatReport } from '../check/src/report.mjs';
 import { workspace, report, issuesFor } from './helpers.mjs';
 
@@ -27,7 +29,7 @@ test('CLI accepts documented options and rejects malformed arguments before read
   for (const args of [
     ['--unknown'], ['--profile', 'other'], ['--style', 'other'], ['--quotes', 'other'],
     ['--format', 'json'], ['--review-decisions', 'missing.json'],
-    ...['--profile', '--style', '--quotes', '--format', '--max-errors', '--review-decisions'].map((x) => [x]),
+    ...['--profile', '--style', '--quotes', '--format', '--max-errors', '--review-decisions', '--stdin-filename'].map((x) => [x]),
     ...['-1', '1.5', 'NaN', 'Infinity', '1e2', '9007199254740992', ''].map((x) => ['--max-errors', x]),
     ['--max-errors', '--json'], ['--help', '--unknown'],
   ]) {
@@ -244,11 +246,14 @@ test('module export surfaces are trimmed and CLI help documents --jit and --regi
   assert.equal(help.status, 0);
   assert.match(help.stdout, /--jit/);
   assert.match(help.stdout, /--register/);
+  assert.match(help.stdout, /--stdin-filename/);
 
   const cliPath = fileURLToPath(new URL('../check/src/cli.mjs', import.meta.url));
   const cliLint = report(w.run(['--json', cliPath]));
   assert.ok(cliLint.files[0].extraction.segments >= 1);
-  assert.deepEqual(issuesFor(cliLint, 'G17').filter((i) => i.match === '...'), []);
+  for (const rule of ['G17', 'G19', 'G4', 'G5', 'G6', 'G7', 'G23', 'G12']) {
+    assert.deepEqual(issuesFor(cliLint, rule), [], `cli.mjs self-lint ${rule}`);
+  }
 });
 
 test('CLI rejects empty/whitespace paths, duplicate singleton flags, NUL-only input, and keeps first-error-wins', (t) => {
@@ -270,6 +275,7 @@ test('CLI rejects empty/whitespace paths, duplicate singleton flags, NUL-only in
     ['--max-errors', '0', '--max-errors', '1'],
     ['--anti-echo', '--review-decisions', 'a.json', '--review-decisions', 'b.json'],
     ['--register', 'formal', '--register', 'none'],
+    ['--stdin-filename', 'a.tsx', '--stdin-filename', 'b.tsx'],
   ]) {
     const r = w.run(args, '保存。\n');
     assert.equal(r.status, 2, JSON.stringify(args));
@@ -459,4 +465,252 @@ test('report excerpt adjusts for removed control bytes and clamps out-of-bounds 
   });
   assert.match(synthetic, /需要对其进行检查。/);
   assert.match(synthetic, /原文：“进行”/);
+});
+
+test('CLI --stdin-filename drives code extraction, profile inference, record exemption, protected-json and error boundaries without touching disk', (t) => {
+  const w = workspace(t);
+
+  // LandingCard.tsx with --register formal --jit --json:
+  const landingTsx = [
+    'export function LandingCard() {',
+    '  return (',
+    '    <section>',
+    '      <p>点击这里查看详情，他们先进行复核，补齐底子，全部一起买，删除后保存草稿。</p>',
+    '    </section>',
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+  const landing = report(w.run(['--stdin-filename', 'LandingCard.tsx', '--register', 'formal', '--jit', '--json'], landingTsx));
+  assert.equal(landing.files[0].path, 'LandingCard.tsx');
+  assert.equal(landing.files[0].profile, 'for-web-dev');
+  assert.equal(landing.files[0].extraction.kind, 'code-strings');
+  assert.equal(landing.files[0].extraction.segments, 1);
+  assert.ok(issuesFor(landing, 'G20').some((i) => i.match.includes('点击这里')));
+  assert.ok(issuesFor(landing, 'W1').some((i) => i.match === '他们'));
+  assert.ok(issuesFor(landing, 'G4').some((i) => i.match === '进行'));
+  const g23Issues = issuesFor(landing, 'G23');
+  const g23Matches = g23Issues.map((i) => i.match);
+  assert.ok(g23Matches.includes('底子'), JSON.stringify(g23Matches));
+  assert.ok(g23Matches.includes('买'), JSON.stringify(g23Matches));
+  assert.equal(g23Issues.find((i) => i.match === '底子')?.lexicon?.type, '比喻');
+  assert.equal(g23Issues.find((i) => i.match === '买')?.lexicon?.type, '口语');
+  assert.ok(landing.jit.avoid.some((item) => item.rule === 'G4'));
+  assert.ok(landing.jit.register.some((item) => item.word === '底子'));
+  assert.ok(landing.jit.register.some((item) => item.word === '买'));
+  assert.deepEqual(landing.jit.recommended.map((item) => item.word), ['删除', '保存']);
+
+  // Confirm default --register auto on .tsx stays in interface scope (flags metaphor 底子, not spoken 买):
+  const landingAuto = report(w.run(['--stdin-filename', 'LandingCard.tsx', '--json'], landingTsx));
+  assert.deepEqual(issuesFor(landingAuto, 'G23').map((i) => i.match), ['底子']);
+
+  // Card.js: code-strings extraction skips JS comments and checks string literals:
+  const cardJs = '// 进行检查\nconst label = "点击这里打开，进行检查。";\n';
+  const card = report(w.run(['--stdin-filename', 'Card.js', '--json'], cardJs));
+  assert.equal(card.files[0].path, 'Card.js');
+  assert.equal(card.files[0].profile, 'for-web-dev');
+  assert.equal(card.files[0].extraction.kind, 'code-strings');
+  assert.equal(card.files[0].extraction.segments, 1);
+  assert.equal(issuesFor(card, 'G4').length, 1);
+  assert.ok(issuesFor(card, 'G20').length >= 1);
+
+  // App.vue: code-strings extraction covers template text and script strings:
+  const appVue = '<template><p>点击这里查看，他们已保存。</p></template>\n<script>const msg = "进行检查";</script>\n';
+  const vue = report(w.run(['--stdin-filename', 'App.vue', '--json'], appVue));
+  assert.equal(vue.files[0].path, 'App.vue');
+  assert.equal(vue.files[0].profile, 'for-web-dev');
+  assert.equal(vue.files[0].extraction.kind, 'code-strings');
+  assert.ok(issuesFor(vue, 'G20').length >= 1);
+  assert.ok(issuesFor(vue, 'W1').some((i) => i.match === '他们'));
+  assert.equal(issuesFor(vue, 'G4').length, 1);
+
+  // SKILL.md: infers for-instruction-writing profile:
+  const skillText = '必须尽量保留原意。起因：最初使用轮询。\n';
+  const skill = report(w.run(['--stdin-filename', 'SKILL.md', '--json'], skillText));
+  assert.equal(skill.files[0].path, 'SKILL.md');
+  assert.equal(skill.files[0].profile, 'for-instruction-writing');
+  assert.equal(skill.files[0].extraction.kind, 'markdown-visible');
+  assert.equal(issuesFor(skill, 'I2').length, 1);
+  assert.ok(issuesFor(skill, 'G20').some((i) => i.kind === 'history'));
+
+  // CHANGELOG.md: record-file exemption skips G20 history (unlike default stdin.md):
+  const historyText = '版本沿革：最初使用轮询。\n';
+  const defaultStdin = report(w.run(['--json'], historyText));
+  assert.equal(defaultStdin.files[0].path, 'stdin.md');
+  assert.equal(issuesFor(defaultStdin, 'G20').filter((i) => i.kind === 'history').length, 1);
+  const changelog = report(w.run(['--stdin-filename', 'CHANGELOG.md', '--json'], historyText));
+  assert.equal(changelog.files[0].path, 'CHANGELOG.md');
+  assert.equal(changelog.files[0].profile, 'for-document');
+  assert.equal(changelog.files[0].extraction.segments, 1);
+  assert.deepEqual(issuesFor(changelog, 'G20').filter((i) => i.kind === 'history'), []);
+
+  // locale.json: protected-json yields 0 segments, empty issues and exit 0:
+  const locale = report(w.run(['--stdin-filename', 'locale.json', '--json'], '{"title":"进行检查，点击「保存」"}\n'), 0);
+  assert.equal(locale.files[0].path, 'locale.json');
+  assert.equal(locale.files[0].extraction.kind, 'protected-json');
+  assert.equal(locale.files[0].extraction.segments, 0);
+  assert.deepEqual(locale.files[0].issues, []);
+  assert.equal(locale.errors, 0);
+  assert.equal(locale.warnings, 0);
+
+  // Error boundaries (exit 2, empty stdout):
+  w.write('doc.md', '保存。\n');
+  w.write('-draft.md', '保存。\n');
+  for (const [args, pattern] of [
+    [['--json', '--stdin-filename', 'App.tsx', 'doc.md'], /仅用于标准输入/],
+    [['--json', 'doc.md', '--stdin-filename', 'App.tsx'], /仅用于标准输入/],
+    [['--json', '--stdin-filename', 'App.tsx', '--', '-draft.md'], /仅用于标准输入/],
+    [['--json', '--stdin-filename'], /有效值/],
+    [['--json', '--stdin-filename', ''], /有效值/],
+    [['--json', '--stdin-filename', '   '], /有效值/],
+    [['--json', '--stdin-filename', '--json'], /有效值/],
+    [['--json', '--stdin-filename', 'a.tsx', '--stdin-filename', 'b.tsx'], /重复/],
+    [['--json', '--unknown', '--stdin-filename', 'App.tsx', 'doc.md'], /--unknown/],
+  ]) {
+    const r = w.run(args, '保存。\n');
+    assert.equal(r.status, 2, JSON.stringify(args));
+    assert.equal(r.stdout, '', JSON.stringify(args));
+    assert.match(r.stderr, pattern, JSON.stringify(args));
+  }
+
+  // Empty stdin with --stdin-filename fails with exit 2 and empty stdout:
+  for (const emptyInput of ['', ' \n\t']) {
+    const r = w.run(['--json', '--stdin-filename', 'App.tsx'], emptyInput);
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /输入为空/);
+  }
+
+  // NUL byte in --stdin-filename (tested via runCheck because spawnSync forbids NUL in argv):
+  const origLog = console.log;
+  const origErr = console.error;
+  const outLogs = [];
+  const errLogs = [];
+  let nulStatus;
+  console.log = (...items) => outLogs.push(items.join(' '));
+  console.error = (...items) => errLogs.push(items.join(' '));
+  try {
+    nulStatus = cli.runCheck(['--json', '--stdin-filename', 'App\0.tsx']);
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+  }
+  assert.equal(nulStatus, 2);
+  assert.deepEqual(outLogs, []);
+  assert.match(errLogs.join('\n'), /空字节/);
+});
+
+test('macOS system-root aliases /tmp and /var resolve cleanly while rejecting escapes and inner symlinks', { skip: process.platform !== 'darwin' }, (t) => {
+  const w = workspace(t);
+  const macReal = mkdtempSync('/private/tmp/relax-go-mac-');
+  const tmpdirRoot = mkdtempSync(join(tmpdir(), 'relax-go-tmpdir-'));
+  let varReal = null;
+  try {
+    varReal = mkdtempSync('/private/var/tmp/relax-go-var-');
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'EROFS'].includes(error?.code)) throw error;
+  }
+  t.after(() => {
+    rmSync(macReal, { recursive: true, force: true });
+    rmSync(tmpdirRoot, { recursive: true, force: true });
+    if (varReal) rmSync(varReal, { recursive: true, force: true });
+  });
+
+  try {
+    const macName = basename(macReal);
+    const macAlias = join('/tmp', macName);
+    const docReal = join(macReal, 'doc.md');
+    const docAlias = join(macAlias, 'doc.md');
+    const revReal = join(macReal, 'rev.json');
+    const revAlias = join(macAlias, 'rev.json');
+    const tmpdirDoc = join(tmpdirRoot, 'doc.md');
+
+    writeFileSync(docReal, '版本沿革：最初使用轮询。进行检查。\n');
+    writeFileSync(tmpdirDoc, '进行检查。\n');
+
+    // /tmp/<dir>/doc.md and /tmp/<dir> succeed and resolve to /private/tmp/...:
+    const single = report(w.run(['--json', docAlias]));
+    assert.equal(single.files.length, 1);
+    assert.equal(single.files[0].path, docReal);
+    assert.equal(issuesFor(single, 'G4').length, 1);
+
+    const dirWalk = report(w.run(['--json', macAlias]));
+    assert.equal(dirWalk.files.length, 1);
+    assert.equal(dirWalk.files[0].path, docReal);
+
+    // Un-realpathed tmpdir() succeeds regardless of TMPDIR override:
+    const tmpdirRealDoc = realpathSync(tmpdirDoc);
+    const tmpdirRes = report(w.run(['--json', tmpdirDoc]));
+    assert.equal(tmpdirRes.files.length, 1);
+    assert.equal(tmpdirRes.files[0].path, tmpdirRealDoc);
+    assert.equal(issuesFor(tmpdirRes, 'G4').length, 1);
+
+    // Explicitly verify /var -> private/var alias (prefers /private/var/tmp so custom TMPDIR=/tmp cannot silently skip /var):
+    const varTargetReal = varReal
+      ? join(varReal, 'doc.md')
+      : (tmpdirRealDoc.startsWith('/private/var/') ? tmpdirRealDoc : null);
+    if (varReal) writeFileSync(varTargetReal, '进行检查。\n');
+    if (varTargetReal) {
+      const explicitVarAlias = varTargetReal.slice('/private'.length);
+      assert.ok(explicitVarAlias.startsWith('/var/'), explicitVarAlias);
+      const explicitVarRes = report(w.run(['--json', explicitVarAlias]));
+      assert.equal(explicitVarRes.files.length, 1);
+      assert.equal(explicitVarRes.files[0].path, varTargetReal);
+      assert.equal(issuesFor(explicitVarRes, 'G4').length, 1);
+    } else {
+      // Only possible inside a restricted sandbox where /private/var/tmp is non-writable AND TMPDIR was redirected outside /var:
+      t.diagnostic('skipped /var positive alias check: /private/var/tmp not writable and TMPDIR outside /var');
+    }
+
+    // Passing both /tmp/<dir>/doc.md and /private/tmp/<dir>/doc.md deduplicates and matches 7-tuple Anti-Echo id:
+    const pendingAlias = report(w.run(['--json', '--anti-echo', docAlias]), 1);
+    const pendingReal = report(w.run(['--json', '--anti-echo', docReal]), 1);
+    const dedup = report(w.run(['--json', '--anti-echo', docAlias, docReal]), 1);
+    assert.equal(dedup.files.length, 1);
+    assert.equal(dedup.files[0].path, docReal);
+    assert.equal(pendingAlias.antiEcho.pending.length, 1);
+    const pendingId = pendingAlias.antiEcho.pending[0].id;
+    assert.equal(pendingReal.antiEcho.pending[0].id, pendingId);
+    assert.equal(dedup.antiEcho.pending[0].id, pendingId);
+    const g20Issue = dedup.files[0].issues.find((i) => i.rule === 'G20');
+    assert.equal(antiEchoFingerprint(docReal, g20Issue, dedup.files[0].contentHash), pendingId);
+
+    // --review-decisions /tmp/<dir>/rev.json succeeds with exit 0:
+    writeFileSync(revReal, JSON.stringify({
+      version: 1,
+      decisions: [{ id: pendingId, decision: 'keep', reason: '测试 macOS 路径解析保留理由' }],
+    }));
+    const reviewed = report(w.run(['--json', '--anti-echo', '--review-decisions', revAlias, docAlias]), 0);
+    assert.equal(reviewed.antiEcho.pending.length, 0);
+    assert.equal(reviewed.antiEcho.accepted.length, 1);
+    assert.equal(reviewed.antiEcho.accepted[0].id, pendingId);
+
+    // Escapes out of /tmp alias and inner/parent symlinks still fail with exit 2 and /符号链接/:
+    symlinkSync(docReal, join(macReal, 'inner-link.md'));
+    mkdirSync(join(macReal, 'real'));
+    writeFileSync(join(macReal, 'real', 'doc.md'), '进行检查。\n');
+    symlinkSync(join(macReal, 'real'), join(macReal, 'linked-parent'));
+
+    for (const badPath of [
+      '/tmp/..',
+      '/tmp/../private/tmp',
+      '/var/..',
+      `/tmp/${macName}/../../etc`,
+      `/tmp/${macName}/inner-link.md`,
+      `/tmp/${macName}/linked-parent/../real/doc.md`,
+    ]) {
+      const r = w.run(['--json', badPath]);
+      assert.equal(r.status, 2, badPath);
+      assert.equal(r.stdout, '', badPath);
+      assert.match(r.stderr, /符号链接/, badPath);
+    }
+  } finally {
+    rmSync(macReal, { recursive: true, force: true });
+    rmSync(tmpdirRoot, { recursive: true, force: true });
+    if (varReal) rmSync(varReal, { recursive: true, force: true });
+  }
+
+  assert.equal(existsSync(macReal), false);
+  assert.equal(existsSync(tmpdirRoot), false);
+  if (varReal) assert.equal(existsSync(varReal), false);
 });
