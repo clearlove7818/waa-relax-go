@@ -34,7 +34,7 @@
 
 本节为全树唯一全局基线槽，分枝与台账均链向 `#baseline`，不复写全局基线表。
 
-- **Git 基线与现场状态**：远端主线为 `main@7885010`（`PR #2`，公开仓库见 [仓库主页][repo]）；当前本地工作区基于 `7885010` 处于在途／本地态（11 份已修改文件待推送合入）。本次收口 4 项实跑运行与协作缺口，尚未推送远端或同步宿主副本。
+- **Git 基线与现场状态**：远端主线已通过 `PR #3`（基于 `7885010`，公开仓库见 [仓库主页][repo]）合入 `main`。本次交付基于真机实跑结果收口 4 项运行与协作缺口；宿主本地安装副本按需从远端 `main` 同步。
 - **活跃资产与运行环境**：全仓共 **42 份活跃文件**，含 16 份 `.md`、4 份 `dictionary/*.yaml`（93 条词表）。另含 9 份检查器源码、7 份测试文件、5 份许可与 `.gitignore`。规则总计 **58 条**（`G1–G23`、`C1–C10`、`D1–D8`、`W1–W9`、`I1–I8`）；检查器需 `Node.js >= 18`，零外部依赖，只读离线无墙钟。
 - **已冻结跨模块契约与架构红线**：
   1. `Segment` 契约：`extract.mjs` 输出 `{ line, col, text, rawText }` 及可选 `quotationText`、`headings`、`markdownHeading`。`rawText` 与 `text` 保持等长 UTF-16，Setext 标题置 `markdownHeading: true`，入口剥离 UTF-8 BOM。
@@ -67,7 +67,7 @@ node tools/check.mjs SKILL.md README.md UPGRADE.md UPSTREAM-BASELINE.md THIRD_PA
 
 现行规则以前文为准，完整三源哈希、已否决重看表与六条架构暗礁见 [上游基线与演进台账](UPSTREAM-BASELINE.md)。
 
-- **2026-12-24 · 在途／本地态（基于 `main@7885010`，待推送合入）**：收口 4 项实跑缺口。macOS 放行系统根别名 `/tmp` 与 `/var` 并保持 `..` 越界与用户软链拦截；新增 `--stdin-filename` 零落盘代码检查；补齐对话单遍 `--register interface` 与无 `.git` 安装副本升级护栏。
+- **2026-12-24 · `PR #3`（合入 `main`，基于 `7885010`）**：收口 4 项实跑缺口。macOS 放行系统根别名 `/tmp` 与 `/var` 并保持 `..` 越界与用户软链拦截；新增 `--stdin-filename` 零落盘代码检查；补齐对话单遍 `--register interface` 与无 `.git` 安装副本升级护栏。
 - **2026-12-24 · `PR #2`（合入 `main`，基于 `3e3ce7f`）**：完成架构级重构至 42 份活跃文件。合入一屏价值决策层、`--jit` 与 `--register` 联查、7 行常驻微契约及 `golden-eval.test.mjs` 12 题黄金门禁；清零 11 项阻断缺陷，并将三份维护活文档纳入 `doc-vibe-map` 基线。
 - **2026-12-16 · `main@3e3ce7f`（基于 `9b8b176`）**：同步 STC `v0.8.0` 与 `tech-doc v0.4.0`，完成维护层三拆、85/15 极窄来历绊线、单调标题栈与收紧版 `T009`。
 
